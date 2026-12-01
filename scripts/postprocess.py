@@ -130,9 +130,9 @@ for r in runs:
             raw[key] = {"vals": vals, "dates": dates, "run": np.array([r["dir"]] * NREC, dtype=object)}
 
 years = sorted({r["year"] for r in runs})
+ALL_LABEL = (f"{roc(years[0])}–{roc(years[-1])}年綜合" if len(years) > 1 else f"{roc(years[0])}年") if years else ""
 plant_ids = [p["id"] for p in cfg["plants"] if p["id"] in set(stacks.plant_id)]
 mets = sorted({r["met"] for r in runs})
-plant_met_all = {plants_cfg[p]["met"] for p in plant_ids}
 scen = {}
 notes = []
 for y in years:
@@ -151,13 +151,12 @@ for y in years:
             "dates": np.vstack([p["dates"] for p in parts])[k, cols],
             "run": np.vstack([p["run"] for p in parts])[k, cols]}
 for y in years:
-    have = {r["met"] for r in runs if r["year"] == y}
-    lack = set(cfg["met_stations"]) & set(plant_met_all) - have
+    covered = {p for r in runs if r["year"] == y for p in r["groups"]}
+    lack = [p for p in plant_ids if p not in covered]
     if lack:
-        notes.append(f"{roc(y)}年缺 {'、'.join(cfg['met_stations'][m]['name'] for m in lack)} 氣象檔，"
-                     f"該年「全部廠」未含使用該氣象站之廠區。")
+        notes.append(f"{roc(y)}年缺 {'、'.join(plants_cfg[p]['name'] for p in lack)} 之氣象檔，該年「全部廠」未含這些廠。")
 if len(mets) > 1:
-    notes.append("「全部廠」之短期（1小時、24小時）值為各氣象分區最大值相加之保守上限；"
+    notes.append("「全部廠」之短期（1小時、24小時）值為各氣象檔分組最大值相加之保守上限；"
                  "期間平均值為直接加總。（推論：不同氣象站之最大值未必同時發生）")
 for avg in AVGS:
     for grp in plant_ids + ["ALL"]:
@@ -254,7 +253,7 @@ for (yk, avg, grp), s in scen.items():
           "school_dates": [str(x) for x in sch_dates]}
     (SITE / "data" / "scen" / f"{tag}.json").write_text(json.dumps(js, ensure_ascii=False), encoding="utf-8")
     meta_scen.append(tag)
-    summary_rows.append({"年份": "111–115年" if yk == "ALL" else f"{roc(yk)}年", "平均時間": AVGS[avg],
+    summary_rows.append({"年份": ALL_LABEL if yk == "ALL" else f"{roc(yk)}年", "平均時間": AVGS[avg],
                          "排放源": "全部廠" if grp == "ALL" else plants_cfg[grp]["name"],
                          f"最大著地濃度({UNIT})": vals[i], "發生位置經度": round(lon, 5), "發生位置緯度": round(lat, 5),
                          "距最近排放源(km)": mxinfo["dist_km"], "發生時間(YYMMDDHH)": date or "",
@@ -311,7 +310,7 @@ for (yk, avg, grp), s in scen.items():
     cb.set_ticks(ticks)
     cb.set_ticklabels([f"{10 ** t:.0e}" for t in ticks])
     cb.set_label(UNIT)
-    ylab = "111–115年" if yk == "ALL" else f"{roc(yk)}年"
+    ylab = ALL_LABEL if yk == "ALL" else f"{roc(yk)}年"
     ax.set_title(f"水泥業戴奧辛 {AVGS[avg]}｜{ylab} 1–2月｜全部廠\n最大 {js['max']['value']:.3e} {UNIT}{sub}",
                  fontsize=10)
     ax.set_xticks([])
@@ -329,7 +328,7 @@ tab = pd.DataFrame([{"學校代碼": s.get("code", ""), "學校": s["name"], "�
 for (yk, avg, grp), s in sorted(scen.items(), key=lambda kv: (kv[0][2] != "ALL", kv[0][0], kv[0][1])):
     if grp != "ALL":
         continue
-    lab = ("111–115年" if yk == "ALL" else f"{roc(yk)}年") + AVGS[avg]
+    lab = (ALL_LABEL if yk == "ALL" else f"{roc(yk)}年") + AVGS[avg]
     tab[f"{lab}({UNIT})"] = s["vals"][school_idx]
 tab.to_csv(SITE / "data" / "schools_all_plants.csv", index=False, encoding="utf-8-sig")
 pd.DataFrame(summary_rows).to_csv(SITE / "data" / "max_summary.csv", index=False, encoding="utf-8-sig")
@@ -342,7 +341,8 @@ for f in ("prepare_log.txt", "write_log.txt"):
         logs += (WORK / f).read_text(encoding="utf-8").splitlines()
 meta = {
     "title": cfg["project_title"], "unit": UNIT, "avgs": AVGS,
-    "years": [{"key": str(y), "label": f"{roc(y)}年"} for y in years] + [{"key": "ALL", "label": "111–115年綜合"}],
+    "years": ([{"key": str(y), "label": f"{roc(y)}年"} for y in years] + [{"key": "ALL", "label": ALL_LABEL}])
+             if len(years) > 1 else [{"key": str(years[0]), "label": f"{roc(years[0])}年"}],
     "groups": [{"key": "ALL", "label": "全部廠"}] + [{"key": p, "label": plants_cfg[p]["name"]} for p in plant_ids],
     "plants": [{"id": pid, "name": plants_cfg[pid]["name"], "met": cfg["met_stations"][plants_cfg[pid]["met"]]["name"],
                 "stacks": [{k: (None if (isinstance(v, float) and math.isnan(v)) else v)
@@ -352,6 +352,8 @@ meta = {
                for pid, g in stacks.groupby("plant_id", sort=False)],
     "schools": [{k: s.get(k, "") for k in ("code", "name", "level", "county", "addr", "lat", "lon", "geo",
                                          "dist_km", "beyond_valid")} for s in schools],
+    "met_files": [{"run": r["dir"], "sfc": r.get("sfc_file"), "sf_id": r.get("sf_id"), "ua_id": r.get("ua_id"),
+                   "profbase": r.get("profbase")} for r in runs],
     "scenarios": meta_scen, "filled": filled, "notes": notes, "logs": logs,
 }
 (SITE / "data" / "meta.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")

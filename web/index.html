@@ -194,7 +194,8 @@ function drawStatic(){
       META.filled.map(f=>`<li>${esc(f.cno)} ${esc(f.stack_no)}：${esc(f.field)} = ${esc(f.value)}（${esc(f.from)}）</li>`).join("")}</ul></div>`;
   META.notes.forEach(t => n += `<div class="warn">${esc(t)}</div>`);
   n += `<p class="note">模式：US EPA AERMOD（DFAULT、鄉村、無建物下洗），地形由 AERMAP 處理；氣象為各年 1–2 月逐時資料。
-    濃度單位 ${esc(META.unit)}。風向為氣象慣例之「來向」，地圖箭頭指向下風。「111–115年綜合」之短期值取五年中最大者、平均值取五年平均。</p>`;
+    濃度單位 ${esc(META.unit)}。風向為氣象慣例之「來向」，地圖箭頭指向下風。多年「綜合」之短期值取各年最大者、平均值取各年平均。</p>`;
+  if (META.met_files) n += `<p class="note">氣象檔：${META.met_files.map(m=>`${esc(m.sfc)}（地面站 ${esc(m.sf_id)}、探空 ${esc(m.ua_id)}、PROFBASE ${m.profbase} m）`).join("；")}</p>`;
   n += `<details><summary>執行紀錄</summary><pre style="white-space:pre-wrap;font-size:11px">${esc(META.logs.join("\n"))}</pre></details>`;
   document.getElementById("notes").innerHTML = n;
 }

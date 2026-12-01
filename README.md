@@ -9,7 +9,7 @@
 2. **Settings → Pages → Build and deployment → Source** 選 **GitHub Actions**。
 3. （選用）**Settings → Secrets and variables → Actions** 新增 `MOENV_API_KEY`
    （環境部環境資料開放平臺 API 金鑰；用於缺戴奧辛濃度時查 EMS_S_10 檢測資料）。
-4. 放入氣象檔：見 `data/met/README.md`。
+4. 放入氣象檔（模式支援中心網格檔，原檔名即可）：見 `data/met/README.md`。
 5. （選用）地形：`data/dem/` 放 WGS84 經緯度或 UTM 51N 的 GeoTIFF（例如內政部 20 m DEM 轉檔）；
    未放則自動下載 Copernicus GLO-90（90 m）。
 
@@ -42,8 +42,8 @@
 
 ## 五、需查證／限制
 
-- `config.yaml` 中氣象站代碼、PROFBASE、各廠氣象站分派為預設值，請依實際資料確認。
-- 和平廠位於蘇澳站與花蓮站之間，預設用花蓮站（推論），代表性需判斷。
+- 模式支援中心氣象檔為 2018 年（107 年）代表年，與原規劃 111–115 年 1–2 月不同；若需逐年模擬須另以 AERMET 處理氣象資料。
+- `config.yaml` 中各廠網格代碼為依約略廠址推估，PROFBASE 對照表數值需查證。
 - 未納入建物下洗（無 BPIP 建物資料）；採鄉村模式。
 - 距排放源超過 50 km 之學校仍計算，但已超出 AERMOD 一般建議適用距離，網頁會標註。
 - 學校清單已填入 Excel（254 所）；未給座標者由程式依校名比對 OSM、再以 Nominatim 查地址或校名定位，定位方式顯示於網頁與學校總表，請抽查後把正確座標填回 Excel「學校清單」。

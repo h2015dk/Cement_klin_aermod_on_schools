@@ -1,18 +1,16 @@
 # 氣象資料放置說明
 
-AERMOD 需要 AERMET 處理後的地面檔（.SFC）與剖面檔（.PFL），本 repo 不自動下載。
-建議使用環境部空氣品質模式支援中心提供之各測站年檔（是否已有 115 年＝2026 年檔需查證）。
+使用環境部空氣品質模式支援中心「AERMOD 氣象檔案（自民國112年1月1日起使用）」。
 
-檔名規則（西元年）：
+1. 在模式中心地圖上找出**每座水泥廠所在的網格**，下載該網格的 `.SFC` 與 `.PFL`。
+2. 原檔名直接放在本資料夾，不必改名，例如：
+   ```
+   data/met/433-3402740-2018.SFC
+   data/met/433-3402740-2018.PFL
+   ```
+3. 把 `config.yaml` → `met_stations` 中各廠的網格代碼（檔名中間 7 碼）改成實際網格。
+   多座廠在同一網格時共用同一組檔案，程式會自動合併成一次模擬。
+4. 重複下載的 `*_1.SFC`／`*_1.PFL` 不用上傳（內容相同）。
+5. 若出現「測站 xxxxxx 不在 station_profbase」警告，請在 `config.yaml` 的 `station_profbase` 補上該地面站海拔。
 
-```
-data/met/SUAO/2022.SFC     data/met/SUAO/2022.PFL
-...
-data/met/HUALIEN/2026.SFC  data/met/HUALIEN/2026.PFL
-```
-
-- 放整年檔即可，程式以 `ME STARTEND` 只取 1～2 月。
-- 測站代碼會優先讀 SFC 檔頭（UA_ID／SF_ID），讀不到才用 config.yaml。
-- `PROFBASE`（地面站海拔）請依模式中心說明修正 config.yaml。
-- 缺某年檔案時該年該分區會略過，網頁會註記。
-- 檔案較大時建議用 Git LFS：`git lfs track "data/met/**"`
+注意：此資料集為 2018 年（107 年）代表年，`config.yaml` 的 `years` 已設為 `[2018]`。

@@ -4,8 +4,9 @@
 # ============================================================
 project_title: "宜花地區水泥業戴奧辛 AERMOD 模擬"
 
-# 模擬年份（西元）：111–115 年 = 2022–2026；只跑 1～2 月
-years: [2022, 2023, 2024, 2025, 2026]
+# 模擬年份（西元）。環境部模式支援中心「自112年1月1日起使用」之 AERMOD 氣象檔為 2018 年（107 年）代表年
+# 若日後取得 2022–2026 年自行處理之 SFC/PFL，改成 [2022, 2023, 2024, 2025, 2026] 即可
+years: [2018]
 months: [1, 2]
 
 # 座標：輸入用 TWD97 TM2(121) = EPSG:3826；AERMOD/AERMAP 內部用 WGS84 UTM 51N
@@ -38,30 +39,31 @@ schools:
   counties: ["宜蘭縣", "花蓮縣"]
   osm_amenity: ["school", "kindergarten", "college", "university"]
 
-# 氣象：放 AERMET 處理後的 SFC/PFL（建議用環境部空氣品質模式支援中心提供之年檔）
-# 路徑樣式中的 {year} 為西元年
+# 氣象：模式支援中心檔案原檔名直接放 data/met/（例：433-3402740-2018.SFC），不必改名
+# 檔名中間 7 碼為網格代碼＝10 km 網格「左下角」TM2 座標（E 3 碼 km ＋ 0 ＋ N 4 碼 km），已由 .TER 檔範圍證實；{year} 為西元年
+# 網格代碼＝ floor(TM2E/10000)*10 、 floor(TM2N/10000)*10 ；下列代碼依約略廠址推估【待核】，取得各廠實際 TM2 後請依此規則修正
 met_stations:
-  SUAO:
-    name: "蘇澳"
-    sfc: "data/met/SUAO/{year}.SFC"
-    pfl: "data/met/SUAO/{year}.PFL"
-    surf_id: 467060      # 【需查證】以 SFC 檔頭為準
-    ua_id: 46699         # 【需查證】花蓮探空站
-    profbase_m: 24.9     # 【需查證】地面站海拔高度
-  HUALIEN:
-    name: "花蓮"
-    sfc: "data/met/HUALIEN/{year}.SFC"
-    pfl: "data/met/HUALIEN/{year}.PFL"
-    surf_id: 466990      # 【需查證】
-    ua_id: 46699         # 【需查證】
-    profbase_m: 16.1     # 【需查證】
+  G_ACC_HL: {name: "網格待核（亞泥花蓮）",   sfc: "data/met/*-3102660-{year}.SFC", pfl: "data/met/*-3102660-{year}.PFL"}
+  G_TCC_HP: {name: "網格待核（台泥和平）",   sfc: "data/met/*-3202680-{year}.SFC", pfl: "data/met/*-3202680-{year}.PFL"}
+  G_RT_DS:  {name: "網格待核（潤泰冬山）",   sfc: "data/met/*-3202720-{year}.SFC", pfl: "data/met/*-3202720-{year}.PFL"}
+  G_TCC_SA: {name: "網格待核（台泥蘇澳）",   sfc: "data/met/*-3302710-{year}.SFC", pfl: "data/met/*-3302710-{year}.PFL"}
+  G_SD_NSH: {name: "網格待核（信大南聖湖）", sfc: "data/met/*-3302710-{year}.SFC", pfl: "data/met/*-3302710-{year}.PFL"}
+  G_SF_DA:  {name: "網格待核（幸福東澳）",   sfc: "data/met/*-3302710-{year}.SFC", pfl: "data/met/*-3302710-{year}.PFL"}
+
+# PROFBASE（氣象站地面海拔, m）：程式讀 SFC 檔頭 SF_ID 後查此表【數值需查證】；查不到則用 default 並警告
+station_profbase:
+  default: 0.0
+  "466940": 26.7   # 基隆【需查證】
+  "467080": 7.2    # 宜蘭【需查證】
+  "467060": 24.9   # 蘇澳【需查證】
+  "466990": 16.1   # 花蓮【需查證】
+  # "000002": ??    # 和平網格 3202680 使用之測站（檔頭 24.31N 121.77E），海拔請查模式中心說明後填入
 
 # 廠區清單：id 須與 Excel「廠區代碼」一致；met 指定採用哪一個氣象站
-# met 分派為 Claude 依距離所做的預設（推論），和平廠介於蘇澳與花蓮站之間，請依代表性判斷
 plants:
-  - {id: ACC_HL,  name: "亞洲水泥股份有限公司花蓮製造廠",       county: "花蓮縣", met: HUALIEN}
-  - {id: TCC_HP,  name: "台灣水泥股份有限公司和平分公司和平廠", county: "花蓮縣", met: HUALIEN}
-  - {id: RT_DS,   name: "潤泰精密材料股份有限公司宜蘭冬山廠",   county: "宜蘭縣", met: SUAO}
-  - {id: TCC_SA,  name: "台灣水泥股份有限公司蘇澳廠",           county: "宜蘭縣", met: SUAO}
-  - {id: SD_NSH,  name: "信大水泥股份有限公司南聖湖廠",         county: "宜蘭縣", met: SUAO}
-  - {id: SF_DA,   name: "幸福水泥股份有限公司東澳廠",           county: "宜蘭縣", met: SUAO}
+  - {id: ACC_HL,  name: "亞洲水泥股份有限公司花蓮製造廠",       county: "花蓮縣", met: G_ACC_HL}
+  - {id: TCC_HP,  name: "台灣水泥股份有限公司和平分公司和平廠", county: "花蓮縣", met: G_TCC_HP}
+  - {id: RT_DS,   name: "潤泰精密材料股份有限公司宜蘭冬山廠",   county: "宜蘭縣", met: G_RT_DS}
+  - {id: TCC_SA,  name: "台灣水泥股份有限公司蘇澳廠",           county: "宜蘭縣", met: G_TCC_SA}
+  - {id: SD_NSH,  name: "信大水泥股份有限公司南聖湖廠",         county: "宜蘭縣", met: G_SD_NSH}
+  - {id: SF_DA,   name: "幸福水泥股份有限公司東澳廠",           county: "宜蘭縣", met: G_SF_DA}

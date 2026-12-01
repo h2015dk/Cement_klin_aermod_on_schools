@@ -1,10 +1,12 @@
 """步驟 2：讀 AERMAP 結果，依（氣象站 × 年份）產生 AERMOD 輸入檔"""
 import calendar
+import glob
 import json
 import re
 import shutil
 import sys
 import pandas as pd
+from pathlib import Path
 from common import ROOT, WORK, load_config
 
 cfg = load_config()
@@ -35,17 +37,36 @@ def header_ids(sfc):
     return (sf.group(1) if sf else None), (ua.group(1) if ua else None)
 
 
-runs, log = [], []
-for met, g in stacks.groupby("met"):
-    st = cfg["met_stations"][met]
-    for year in cfg["years"]:
-        sfc = ROOT / st["sfc"].format(year=year)
-        pfl = ROOT / st["pfl"].format(year=year)
-        if not (sfc.exists() and pfl.exists()):
-            log.append(f"缺 {st['name']} {year} 年氣象檔（{sfc.name}/{pfl.name}），略過")
+def find_met(pattern, year):
+    hits = sorted(glob.glob(str(ROOT / pattern.format(year=year))))
+    hits = [h for h in hits if "_1." not in h] or hits   # 重複下載的 *_1 檔略過
+    return Path(hits[0]) if hits else None
+
+
+runs, log, missing_met = [], [], []
+pb_table = {str(k): v for k, v in (cfg.get("station_profbase") or {}).items()}
+for year in cfg["years"]:
+    # 同一份氣象檔的廠區合併為一次模擬（避免重複執行、「全部廠」被重複加總）
+    bucket = {}
+    for met, g in stacks.groupby("met"):
+        st = cfg["met_stations"][met]
+        sfc, pfl = find_met(st["sfc"], year), find_met(st["pfl"], year)
+        if not (sfc and pfl):
+            missing_met.append(f"{', '.join(sorted(set(g.plant_id)))}（{st['name']}）{year} 年："
+                               f"找不到 {st['sfc'].format(year=year)} 或對應 .PFL")
             continue
+        bucket.setdefault((sfc, pfl), []).append(g)
+    for (sfc, pfl), gs in bucket.items():
+        g = pd.concat(gs)
+        met = re.sub(r"[^0-9A-Za-z]+", "_", sfc.stem.rsplit("-", 1)[0]).strip("_") or "MET"
         sf_id, ua_id = header_ids(sfc)
-        sf_id, ua_id = sf_id or st["surf_id"], ua_id or st["ua_id"]
+        if not sf_id or not ua_id:
+            sys.exit(f"{sfc.name} 檔頭讀不到 SF_ID／UA_ID")
+        if sf_id in pb_table:
+            profbase = pb_table[sf_id]
+        else:
+            profbase = pb_table.get("default", 0.0)
+            log.append(f"警告：測站 {sf_id} 不在 config.yaml station_profbase，PROFBASE 暫用 {profbase} m")
         d = RUNS / f"{met}_{year}"
         d.mkdir(exist_ok=True)
         shutil.copy(sfc, d / "met.sfc")
@@ -67,7 +88,7 @@ for met, g in stacks.groupby("met"):
         L += ["   SRCGROUP  ALL", "SO FINISHED", "", "RE STARTING", "   INCLUDED  ../../aermap/receptors.rou",
               "RE FINISHED", "", "ME STARTING", "   SURFFILE  met.sfc", "   PROFFILE  met.pfl",
               f"   SURFDATA  {sf_id}  {year}", f"   UAIRDATA  {ua_id}  {year}",
-              f"   PROFBASE  {st['profbase_m']}  METERS",
+              f"   PROFBASE  {profbase}  METERS",
               f"   STARTEND  {year} {m1:02d} 01 01  {year} {m2:02d} {lastday:02d} 24", "ME FINISHED", "",
               "OU STARTING"]
         for grp in list(groups) + ["ALL"]:
@@ -76,11 +97,13 @@ for met, g in stacks.groupby("met"):
             L.append(f"   PLOTFILE  PERIOD  {grp}  pper_{grp}.plt")
         L += ["OU FINISHED", ""]
         (d / "aermod.inp").write_text("\n".join(L), encoding="ascii")
-        runs.append({"dir": d.name, "met": met, "year": year, "groups": list(groups)})
+        runs.append({"dir": d.name, "met": met, "year": year, "groups": list(groups),
+                     "sfc_file": sfc.name, "sf_id": sf_id, "ua_id": ua_id, "profbase": profbase})
+        log.append(f"{'、'.join(groups)} {year}：{sfc.name}（地面站 {sf_id}、探空站 {ua_id}、PROFBASE {profbase} m）")
 
 (WORK / "runs.json").write_text(json.dumps(runs, ensure_ascii=False, indent=1), encoding="utf-8")
 (WORK / "write_log.txt").write_text("\n".join(log), encoding="utf-8")
 print("\n".join(log))
+if missing_met:
+    sys.exit("以下廠區缺氣象檔，請放入 data/met/ 或修正 config.yaml 網格代碼：\n  - " + "\n  - ".join(missing_met))
 print(f"產生 {len(runs)} 組 AERMOD 輸入")
-if not runs:
-    sys.exit("沒有任何年份的氣象檔，請放入 data/met/")
