@@ -1,0 +1,275 @@
+"""步驟 1：讀 Excel → 補缺漏 → 排放參數 → 學校 → 受體 → DEM → AERMAP 輸入"""
+import json
+import math
+import subprocess
+import sys
+from datetime import datetime
+import numpy as np
+import pandas as pd
+import requests
+from common import (ROOT, WORK, INPUT_XLSX, STACK_COLUMNS, SCHOOL_COLUMNS, load_config, Coords,
+                    stack_velocity, emission_rate_gs)
+from moenv_fetch import fill_missing
+from geocode import geocode_schools
+
+cfg = load_config()
+co = Coords(cfg)
+WORK.mkdir(exist_ok=True)
+log = []
+REQ = [k for k, _, req, _ in STACK_COLUMNS if req and k not in ("use", "plant_id", "stack_no", "o2corr")]
+
+
+def blank(v):
+    return v is None or (isinstance(v, float) and math.isnan(v)) or str(v).strip() == ""
+
+
+# ---------- 1. 排放源 ----------
+def read_stacks():
+    df = pd.read_excel(INPUT_XLSX, sheet_name="排放源資料", dtype=object)
+    head2key = {h: k for k, h, *_ in STACK_COLUMNS}
+    df = df.rename(columns=head2key)[[k for k, *_ in STACK_COLUMNS]]
+    rows = []
+    for _, r in df.iterrows():
+        d = {k: (None if blank(v) else v) for k, v in r.items()}
+        if str(d.get("use") or "").strip().upper() != "Y" or not d.get("plant_id"):
+            continue
+        for k in ("cno", "stack_no", "plant_id"):
+            if d.get(k) is not None:
+                d[k] = str(d[k]).strip()
+        rows.append(d)
+    return rows
+
+
+def finalize_stacks(rows):
+    plants = {p["id"]: p for p in cfg["plants"]}
+    problems, recs = [], []
+    for d in rows:
+        tag = f"{d['plant_id']}/{d.get('stack_no')}"
+        if d["plant_id"] not in plants:
+            problems.append(f"{tag}: 廠區代碼不在 config.yaml")
+            continue
+        miss = [k for k in REQ if blank(d.get(k))]
+        o2c = str(d.get("o2corr") or "否").strip() == "是"
+        if o2c and (blank(d.get("o2_ref")) or blank(d.get("o2_meas"))):
+            miss.append("o2_ref/o2_meas")
+        if miss:
+            problems.append(f"{tag}: 缺 {', '.join(miss)}")
+            continue
+        f = {k: float(d[k]) for k in ("conc", "temp_c", "flow_nm3", "height_m", "diam_m", "tm2e", "tm2n")}
+        h2o = float(d["h2o_pct"]) if not blank(d.get("h2o_pct")) else 0.0
+        vel = float(d["vel_meas"]) if not blank(d.get("vel_meas")) else \
+            stack_velocity(f["flow_nm3"], f["temp_c"], h2o, f["diam_m"])
+        q = emission_rate_gs(f["conc"], o2c, float(d.get("o2_ref") or 0), float(d.get("o2_meas") or 0), f["flow_nm3"])
+        x, y = co.tm2_to_utm.transform(f["tm2e"], f["tm2n"])
+        lon, lat = co.utm_to_ll.transform(x, y)
+        recs.append(dict(plant_id=d["plant_id"], stack_no=d.get("stack_no") or "P?", cno=d.get("cno"),
+                         test_date=str(d.get("test_date") or ""), conc=f["conc"], o2corr=o2c,
+                         q_gs=q, h=f["height_m"], t_k=f["temp_c"] + 273.15, v=vel, d=f["diam_m"],
+                         tm2e=f["tm2e"], tm2n=f["tm2n"], x=x, y=y, lon=lon, lat=lat,
+                         vel_source="實測" if not blank(d.get("vel_meas")) else "由流量計算",
+                         h2o_assumed_zero=blank(d.get("h2o_pct")), source=d.get("source") or "",
+                         ))
+        if blank(d.get("h2o_pct")) and blank(d.get("vel_meas")):
+            log.append(f"{tag}: 未填含水率，流速以乾基計（偏低、抬升偏保守）")
+    # 同管道多筆 → 依 emission_basis
+    df = pd.DataFrame(recs)
+    if df.empty:
+        return df, problems
+    basis = cfg.get("emission_basis", "max")
+    out = []
+    for (pid, sno), g in df.groupby(["plant_id", "stack_no"], sort=False):
+        if basis == "latest":
+            row = g.sort_values("test_date").iloc[-1].copy()
+        elif basis == "mean":
+            row = g.iloc[-1].copy()
+            for k in ("q_gs", "t_k", "v", "conc"):
+                row[k] = g[k].mean()
+        else:
+            row = g.loc[g["q_gs"].idxmax()].copy()
+        row["n_tests"] = len(g)
+        out.append(row)
+    df = pd.DataFrame(out).reset_index(drop=True)
+    df["src_id"] = [f"S{i + 1:02d}" for i in range(len(df))]
+    return df, problems
+
+
+# ---------- 2. 學校 ----------
+def school_level(name):
+    for k in ("大學", "學院", "專科", "高中", "高級中學", "高職", "國中", "國小", "國民小學", "國民中學", "幼兒園", "幼稚園", "實驗"):
+        if k in name:
+            return {"國民小學": "國小", "國民中學": "國中", "高級中學": "高中", "幼稚園": "幼兒園"}.get(k, k)
+    return "其他"
+
+
+def read_schools():
+    try:
+        df = pd.read_excel(INPUT_XLSX, sheet_name="學校清單", dtype=object)
+        df = df.rename(columns={h: k for k, h, _ in SCHOOL_COLUMNS})
+        df = df[df["name"].notna() & ~df["name"].astype(str).str.startswith("範例")]
+    except Exception:  # noqa
+        df = pd.DataFrame()
+    rows = []
+    for _, r in df.iterrows():
+        g = lambda k: None if blank(r.get(k)) else r.get(k)  # noqa
+        lon = lat = None
+        geo = ""
+        if g("lon") is not None and g("lat") is not None:
+            lon, lat, geo = float(r["lon"]), float(r["lat"]), "Excel經緯度"
+        elif g("tm2e") is not None and g("tm2n") is not None:
+            x, y = co.tm2_to_utm.transform(float(r["tm2e"]), float(r["tm2n"]))
+            lon, lat = co.utm_to_ll.transform(x, y)
+            geo = "Excel TM2"
+        rows.append(dict(code=str(g("code") or ""), name=str(r["name"]),
+                         level=g("level") or school_level(str(r["name"])), county=g("county") or "",
+                         addr=g("addr") or "", lon=lon, lat=lat, geo=geo, src=g("source") or "Excel"))
+    if not rows:
+        return fetch_osm_schools()
+    rows = geocode_schools(rows, log)
+    bad = [s for s in rows if s["lon"] is None]
+    if bad:
+        log.append(f"下列 {len(bad)} 所學校定位失敗、未納入模擬，請在 Excel 補座標：" + "、".join(s["name"] for s in bad))
+    rows = [s for s in rows if s["lon"] is not None]
+    log.append(f"學校：採用 Excel 學校清單 {len(rows)} 所")
+    return rows
+
+
+def fetch_osm_schools():
+    am = "|".join(cfg["schools"]["osm_amenity"])
+    rows = []
+    for county in cfg["schools"]["counties"]:
+        q = f"""[out:json][timeout:180];
+area["name"="{county}"]["boundary"="administrative"]->.a;
+nwr["amenity"~"^({am})$"]["name"](area.a);
+out center tags;"""
+        for url in ("https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter"):
+            try:
+                r = requests.post(url, data={"data": q}, timeout=240)
+                r.raise_for_status()
+                els = r.json()["elements"]
+                break
+            except Exception as e:  # noqa
+                log.append(f"Overpass {url} 失敗：{e}")
+                els = []
+        for e in els:
+            lat = e.get("lat") or e.get("center", {}).get("lat")
+            lon = e.get("lon") or e.get("center", {}).get("lon")
+            name = e["tags"].get("name", "")
+            if lat and lon and name:
+                rows.append(dict(code="", name=name, level=school_level(name), county=county, addr="",
+                                 lon=lon, lat=lat, geo="OSM", src="OSM"))
+    # 同名去重（OSM 常有校地多邊形＋點重複）
+    seen, out = set(), []
+    for r in rows:
+        if r["name"] not in seen:
+            seen.add(r["name"])
+            out.append(r)
+    log.append(f"學校：由 OpenStreetMap 取得 {len(out)} 所（覆蓋率與座標需抽查）")
+    return out
+
+
+# ---------- 3. 受體 ----------
+def build_receptors(stacks, schools):
+    pts = {}
+    centers = stacks.groupby("plant_id")[["x", "y"]].mean().values
+    for cx, cy in centers:
+        for rad_km, dx in cfg["receptors"]["rings"]:
+            R = rad_km * 1000.0
+            xs = np.arange(math.floor((cx - R) / dx) * dx, cx + R + dx, dx)
+            ys = np.arange(math.floor((cy - R) / dx) * dx, cy + R + dx, dx)
+            gx, gy = np.meshgrid(xs, ys)
+            m = (gx - cx) ** 2 + (gy - cy) ** 2 <= R * R
+            for x, y in zip(gx[m], gy[m]):
+                pts.setdefault((round(x, 1), round(y, 1)), {"type": "grid", "spacing": dx})
+    # 避免受體落在煙囪 50 m 內
+    sx, sy = stacks["x"].values, stacks["y"].values
+    for k in list(pts):
+        if np.min((sx - k[0]) ** 2 + (sy - k[1]) ** 2) < 50 ** 2:
+            pts.pop(k)
+    for i, s in enumerate(schools):
+        x, y = co.ll_to_utm.transform(s["lon"], s["lat"])
+        key = (round(x, 1), round(y, 1))
+        while key in pts and pts[key]["type"] == "school":
+            key = (key[0] + 0.1, key[1])
+        pts[key] = {"type": "school", "school_idx": i}
+        s["x"], s["y"] = key
+        d = np.sqrt((sx - key[0]) ** 2 + (sy - key[1]) ** 2)
+        s["dist_km"] = float(d.min() / 1000)
+        s["beyond_valid"] = s["dist_km"] > cfg["receptors"]["aermod_valid_km"]
+    rec = pd.DataFrame([{"x": k[0], "y": k[1], **v} for k, v in pts.items()])
+    log.append(f"受體：網格 {int((rec.type == 'grid').sum())} 點、學校 {int((rec.type == 'school').sum())} 點")
+    return rec
+
+
+# ---------- 4. DEM 與 AERMAP ----------
+def prepare_dem():
+    ddir = ROOT / "data" / "dem"
+    user = sorted(ddir.glob("*.tif"))
+    out = WORK / "dem"
+    out.mkdir(exist_ok=True)
+    files = []
+    if user:
+        srcs, label = user, "使用者提供 DEM"
+    else:
+        srcs, label = [], "Copernicus GLO-90"
+        for t in cfg["dem"]["tiles"]:
+            name = f"Copernicus_DSM_COG_30_{t}_DEM"
+            dst = out / f"{name}_raw.tif"
+            if not dst.exists():
+                url = f"https://copernicus-dem-90m.s3.amazonaws.com/{name}/{name}.tif"
+                r = requests.get(url, timeout=300)
+                r.raise_for_status()
+                dst.write_bytes(r.content)
+            srcs.append(dst)
+    for s in srcs:
+        dst = out / (s.stem.replace("_raw", "") + "_aermap.tif")
+        if not dst.exists():   # AERMAP 不吃壓縮/切塊 COG：轉成無壓縮條帶式 Int16
+            subprocess.run(["gdal_translate", "-q", "-ot", "Int16", "-co", "COMPRESS=NONE",
+                            "-co", "TILED=NO", str(s), str(dst)], check=True)
+        files.append(dst)
+    log.append(f"地形：{label}，{len(files)} 個檔案")
+    return files
+
+
+def write_aermap(stacks, rec, dem_files):
+    d = WORK / "aermap"
+    d.mkdir(exist_ok=True)
+    xs = np.r_[rec.x.values, stacks.x.values]
+    ys = np.r_[rec.y.values, stacks.y.values]
+    z = cfg["utm_zone"]
+    L = ["CO STARTING", "   TITLEONE  Cement dioxin AERMAP", "   DATATYPE  NED"]
+    L += [f"   DATAFILE  ../dem/{f.name}" for f in dem_files]
+    L += [f"   DOMAINXY  {xs.min() - 2000:.0f} {ys.min() - 2000:.0f} {z} {xs.max() + 2000:.0f} {ys.max() + 2000:.0f} {z}",
+          f"   ANCHORXY  0 0 0 0 {z} 4", "   RUNORNOT  RUN", "CO FINISHED", "", "SO STARTING"]
+    for _, s in stacks.iterrows():
+        L.append(f"   LOCATION  {s.src_id}  POINT  {s.x:.1f}  {s.y:.1f}")
+    L += ["SO FINISHED", "", "RE STARTING"]
+    for _, r in rec.iterrows():
+        L.append(f"   DISCCART  {r.x:.1f}  {r.y:.1f}")
+    L += ["RE FINISHED", "", "OU STARTING", "   RECEPTOR  receptors.rou", "   SOURCLOC  sources.sou",
+          "OU FINISHED", ""]
+    (d / "aermap.inp").write_text("\n".join(L), encoding="ascii")
+
+
+def main():
+    rows = read_stacks()
+    rows, filled = fill_missing(rows, REQ, log)
+    stacks, problems = finalize_stacks(rows)
+    if problems:
+        log.append("以下排放管道因缺資料未納入模擬：\n  - " + "\n  - ".join(problems))
+    if stacks.empty:
+        print("\n".join(log))
+        sys.exit("沒有可模擬的排放源，請檢查 Excel。")
+    schools = read_schools()
+    rec = build_receptors(stacks, schools)
+    dem = prepare_dem()
+    write_aermap(stacks, rec, dem)
+    stacks.to_csv(WORK / "stacks.csv", index=False, encoding="utf-8-sig")
+    rec.to_csv(WORK / "receptors.csv", index=False)
+    (WORK / "schools.json").write_text(json.dumps(schools, ensure_ascii=False), encoding="utf-8")
+    (WORK / "filled.json").write_text(json.dumps(filled, ensure_ascii=False, indent=1), encoding="utf-8")
+    (WORK / "prepare_log.txt").write_text(datetime.now().isoformat() + "\n" + "\n".join(log), encoding="utf-8")
+    print("\n".join(log))
+
+
+if __name__ == "__main__":
+    main()

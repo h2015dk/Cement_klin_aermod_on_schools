@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>宜花地區水泥業戴奧辛 AERMOD 模擬</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<style>
+  :root { --bg:#f6f7f9; --panel:#fff; --ink:#1d2733; --muted:#5d6b7a; --line:#dde3ea; --accent:#1f4e79; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:"Noto Sans TC","Microsoft JhengHei",system-ui,sans-serif; color:var(--ink); background:var(--bg); }
+  header { padding:10px 16px; background:var(--accent); color:#fff; display:flex; flex-wrap:wrap; gap:12px; align-items:center; }
+  header h1 { font-size:17px; margin:0 12px 0 0; font-weight:600; }
+  header label { font-size:13px; display:flex; gap:6px; align-items:center; }
+  header select { font-size:13px; padding:3px 6px; border-radius:4px; border:0; max-width:260px; }
+  main { display:grid; grid-template-columns: minmax(0,1fr) 380px; height:calc(100vh - 52px); }
+  #map { height:100%; }
+  aside { overflow:auto; background:var(--panel); border-left:1px solid var(--line); padding:12px 14px; font-size:13px; }
+  aside h2 { font-size:14px; margin:14px 0 6px; color:var(--accent); border-bottom:1px solid var(--line); padding-bottom:4px; }
+  .kv { display:grid; grid-template-columns:110px 1fr; gap:3px 8px; }
+  .kv div:nth-child(odd) { color:var(--muted); }
+  .big { font-size:20px; font-weight:700; color:#b3261e; }
+  table { border-collapse:collapse; width:100%; font-size:12px; }
+  th, td { border-bottom:1px solid var(--line); padding:3px 4px; text-align:left; }
+  th { background:#eef2f6; position:sticky; top:0; cursor:pointer; }
+  td.num { text-align:right; font-variant-numeric:tabular-nums; }
+  .warn { background:#fff4e5; border:1px solid #f0c27b; padding:6px 8px; border-radius:4px; margin:6px 0; }
+  .note { color:var(--muted); font-size:12px; }
+  .legend { background:rgba(255,255,255,.92); padding:6px 8px; border-radius:4px; font-size:11px; line-height:1.3; box-shadow:0 1px 4px rgba(0,0,0,.25); }
+  .legend .bar { width:220px; height:12px; background:linear-gradient(to right,#30123b,#4458cb,#3e9bfe,#18d5cc,#46f783,#a4fc3b,#e1dc37,#fda330,#ef5a11,#c32402,#7a0402); margin:3px 0; }
+  .legend .ticks { display:flex; justify-content:space-between; width:220px; }
+  .plant-icon { font-size:22px; line-height:22px; text-shadow:0 0 3px #fff,0 0 3px #fff; }
+  .star-icon { font-size:28px; line-height:28px; color:#d50000; text-shadow:0 0 3px #fff; }
+  .wind-icon svg { overflow:visible; }
+  .lbl { background:rgba(255,255,255,.85); border:0; box-shadow:none; font-size:11px; padding:0 3px; }
+  a { color:var(--accent); }
+  @media (max-width: 900px) { main { grid-template-columns:1fr; grid-template-rows:60vh auto; height:auto; } aside { border-left:0; } }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title">宜花地區水泥業戴奧辛 AERMOD 模擬</h1>
+  <label>年份 <select id="selYear"></select></label>
+  <label>平均時間 <select id="selAvg"></select></label>
+  <label>排放源 <select id="selGrp"></select></label>
+  <label><input type="checkbox" id="chkSch" checked> 學校</label>
+  <label><input type="checkbox" id="chkLbl"> 廠名</label>
+</header>
+<main>
+  <div id="map"></div>
+  <aside>
+    <h2>最大著地濃度</h2>
+    <div id="maxBox">載入中…</div>
+    <h2>學校濃度（前 30 名）</h2>
+    <div class="note">點表頭排序；點校名定位。完整表格見下方下載。</div>
+    <div style="max-height:330px;overflow:auto"><table id="schTable"></table></div>
+    <h2>下載</h2>
+    <div id="dl"></div>
+    <h2>資料與方法說明</h2>
+    <div id="notes"></div>
+  </aside>
+</main>
+<script>
+const STOPS = ["#30123b","#4458cb","#3e9bfe","#18d5cc","#46f783","#a4fc3b","#e1dc37","#fda330","#ef5a11","#c32402","#7a0402"];
+let META, map, overlay, schLayer, plantLayer, maxLayer, current, sortKey = "v", sortDir = -1;
+const fmt = v => (v == null || isNaN(v)) ? "—" : Number(v).toExponential(2);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+function hex2rgb(h){ return [1,3,5].map(i=>parseInt(h.slice(i,i+2),16)); }
+function color(v, vmin, vmax){
+  if (v == null || v <= 0) return "#9aa5b1";
+  let t = (Math.log10(v) - Math.log10(vmin)) / (Math.log10(vmax) - Math.log10(vmin));
+  t = Math.max(0, Math.min(1, t)) * (STOPS.length - 1);
+  const i = Math.min(Math.floor(t), STOPS.length - 2), f = t - i;
+  const a = hex2rgb(STOPS[i]), b = hex2rgb(STOPS[i+1]);
+  return "rgb(" + a.map((x,k)=>Math.round(x + (b[k]-x)*f)).join(",") + ")";
+}
+function fmtDate(d){ if(!d) return "—"; return `${2000+ +d.slice(0,2)-1911}年${d.slice(2,4)}/${d.slice(4,6)} ${d.slice(6,8)}時`; }
+
+async function init(){
+  META = await (await fetch("data/meta.json")).json();
+  document.getElementById("title").textContent = META.title;
+  const fill = (id, arr) => { const s = document.getElementById(id); arr.forEach(o => s.add(new Option(o.label, o.key))); };
+  fill("selYear", META.years.slice().reverse());
+  fill("selAvg", Object.entries(META.avgs).map(([k,v]) => ({key:k, label:v})));
+  fill("selGrp", META.groups);
+  map = L.map("map", {preferCanvas:true}).setView([24.4, 121.75], 10);
+  L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {maxZoom:18, attribution:"© OpenStreetMap"}).addTo(map);
+  plantLayer = L.layerGroup().addTo(map); schLayer = L.layerGroup().addTo(map); maxLayer = L.layerGroup().addTo(map);
+  drawPlants();
+  const legend = L.control({position:"bottomleft"});
+  legend.onAdd = () => { const d = L.DomUtil.create("div","legend"); d.id = "legend"; return d; };
+  legend.addTo(map);
+  ["selYear","selAvg","selGrp"].forEach(id => document.getElementById(id).onchange = load);
+  document.getElementById("chkSch").onchange = e => e.target.checked ? schLayer.addTo(map) : map.removeLayer(schLayer);
+  document.getElementById("chkLbl").onchange = drawPlants;
+  drawStatic();
+  await load();
+}
+
+function drawPlants(){
+  plantLayer.clearLayers();
+  const lbl = document.getElementById("chkLbl").checked;
+  META.plants.forEach(p => p.stacks.forEach((s, i) => {
+    const m = L.marker([s.lat, s.lon], {icon:L.divIcon({className:"plant-icon", html:"🏭", iconSize:[22,22], iconAnchor:[11,11]}), zIndexOffset:500});
+    m.bindPopup(`<b>${esc(p.name)}</b><br>管道 ${esc(s.stack_no)}（氣象站：${esc(p.met)}）<br>
+      排放率 ${fmt(s.q_gs)} g-TEQ/s<br>濃度 ${s.conc} ng-TEQ/Nm³${s.o2corr ? "（含氧校正值，已回推實測）" : ""}<br>
+      煙囪高 ${s.h} m｜內徑 ${s.d} m<br>排氣溫度 ${(s.t_k-273.15).toFixed(1)} °C｜流速 ${(+s.v).toFixed(2)} m/s（${esc(s.vel_source)}）<br>
+      檢測日期 ${esc(s.test_date||"—")}｜採用 ${s.n_tests} 筆中之代表值`);
+    if (lbl && i === 0) m.bindTooltip(p.name.replace("股份有限公司",""), {permanent:true, direction:"right", className:"lbl"});
+    m.addTo(plantLayer);
+  }));
+}
+
+async function load(){
+  const key = ["selYear","selAvg","selGrp"].map(id=>document.getElementById(id).value).join("_");
+  if (!META.scenarios.includes(key)) { document.getElementById("maxBox").innerHTML = "<div class='warn'>此組合無模擬結果（可能缺該年氣象檔）。</div>"; return; }
+  current = await (await fetch(`data/scen/${key}.json`)).json();
+  if (overlay) map.removeLayer(overlay);
+  overlay = L.imageOverlay(current.image, current.bounds, {opacity:1, interactive:false}).addTo(map);
+  drawLegend(); drawSchools(); drawMax(); drawTable();
+}
+
+function drawLegend(){
+  const lo = Math.log10(current.vmin), hi = Math.log10(current.vmax), ticks = [];
+  for (let t = lo; t <= hi + 1e-9; t++) ticks.push(`<span>${Math.pow(10,t).toExponential(0)}</span>`);
+  document.getElementById("legend").innerHTML = `<b>${esc(META.avgs[current.avg])}</b>（${esc(META.unit)}）<div class="bar"></div><div class="ticks">${ticks.join("")}</div>`;
+}
+
+function drawSchools(){
+  schLayer.clearLayers();
+  META.schools.forEach((s, i) => {
+    const v = current.schools[i];
+    const m = L.circleMarker([s.lat, s.lon], {radius:4.5, weight:1, color:"#1d2733", fillColor:color(v, current.vmin, current.vmax), fillOpacity:.95});
+    m.bindPopup(`<b>${esc(s.name)}</b>（${esc(s.level)}，${esc(s.county)}）<br>${esc(META.avgs[current.avg])}：<b>${fmt(v)}</b> ${esc(META.unit)}<br>
+      ${current.avg !== "PER" ? "發生時間：" + fmtDate(current.school_dates[i]) + "<br>" : ""}距最近排放源 ${s.dist_km.toFixed(1)} km<br>
+      <span class="note">定位：${esc(s.geo || "—")}${s.addr ? "｜" + esc(s.addr) : ""}</span>
+      ${s.beyond_valid ? "<br><span style='color:#b3261e'>超出 AERMOD 建議適用距離，僅供參考</span>" : ""}`);
+    s._m = m; m.addTo(schLayer);
+  });
+}
+
+function windArrow(lat, lon, wd){
+  // 箭頭指向下風（風向為來向），長度約 4 km
+  const to = (wd + 180) % 360, L2 = 0.02;
+  const dlat = L2 * Math.cos(to*Math.PI/180), dlon = L2 * Math.sin(to*Math.PI/180) / Math.cos(lat*Math.PI/180);
+  const a = [lat - dlat, lon - dlon], b = [lat + dlat, lon + dlon];
+  const line = L.polyline([a, b], {color:"#c2185b", weight:4});
+  const head = L.marker(b, {icon:L.divIcon({className:"wind-icon", iconSize:[0,0],
+      html:`<svg width="0" height="0"><g transform="rotate(${to})"><path d="M0,-12 L8,6 L0,1 L-8,6 Z" fill="#c2185b"/></g></svg>`})});
+  return [line, head];
+}
+
+function drawMax(){
+  maxLayer.clearLayers();
+  const m = current.max, w = m.wind;
+  L.marker([m.lat, m.lon], {icon:L.divIcon({className:"star-icon", html:"★", iconSize:[28,28], iconAnchor:[14,14]}), zIndexOffset:1000})
+    .bindPopup(`最大著地濃度 <b>${fmt(m.value)}</b> ${esc(META.unit)}`).addTo(maxLayer);
+  if (w && w.wd != null) windArrow(m.lat, m.lon, w.wd).forEach(x => x.addTo(maxLayer));
+  const plant = META.plants.find(p => p.id === m.nearest_plant);
+  let h = `<div class="big">${fmt(m.value)} <span style="font-size:13px">${esc(META.unit)}</span></div><div class="kv">
+    <div>位置</div><div>${m.lat.toFixed(4)}, ${m.lon.toFixed(4)}${m.school ? "（" + esc(m.school) + "）" : ""}</div>
+    <div>距最近排放源</div><div>${m.dist_km} km（${esc(plant ? plant.name : m.nearest_plant)}）</div>`;
+  if (current.avg !== "PER" && w) {
+    h += `<div>發生時間</div><div>${fmtDate(w.date)}</div>`;
+    if (w.wd != null) h += `<div>風向（來向）</div><div>${esc(w.dir_zh)}（${w.wd}°）</div><div>風速</div><div>${w.ws} m/s</div>`;
+    if (w.note) h += `<div>備註</div><div>${esc(w.note)}</div>`;
+  } else if (current.avg === "PER") h += `<div>說明</div><div>期間平均無單一發生時刻，不標示風向</div>`;
+  h += `</div>`;
+  if (w && w.hourly) h += `<details><summary>當日逐時風（${w.hourly.filter(x=>x.ws!=null).length}/24 有效）</summary><table><tr><th>時</th><th>風向°</th><th>風速</th></tr>${
+     w.hourly.map(x=>`<tr><td>${x.h}</td><td class="num">${x.wd ?? "—"}</td><td class="num">${x.ws ?? "—"}</td></tr>`).join("")}</table></details>`;
+  document.getElementById("maxBox").innerHTML = h;
+}
+
+function drawTable(){
+  const rows = META.schools.map((s,i) => ({i, n:s.name, c:s.county, l:s.level, d:s.dist_km, v:current.schools[i]}));
+  rows.sort((a,b) => { const x=a[sortKey], y=b[sortKey]; return (x>y?1:x<y?-1:0) * sortDir; });
+  const th = (k,t) => `<th data-k="${k}">${t}${sortKey===k?(sortDir<0?" ▼":" ▲"):""}</th>`;
+  document.getElementById("schTable").innerHTML = `<tr>${th("n","學校")}${th("c","縣市")}${th("d","距離km")}${th("v","濃度")}</tr>` +
+    rows.slice(0,30).map(r => `<tr><td><a href="#" data-i="${r.i}">${esc(r.n)}</a></td><td>${esc(r.c)}</td><td class="num">${r.d.toFixed(1)}</td><td class="num">${fmt(r.v)}</td></tr>`).join("");
+  document.querySelectorAll("#schTable th").forEach(e => e.onclick = () => { const k=e.dataset.k; sortDir = (sortKey===k) ? -sortDir : -1; sortKey=k; drawTable(); });
+  document.querySelectorAll("#schTable a").forEach(a => a.onclick = ev => { ev.preventDefault(); const s = META.schools[+a.dataset.i]; map.setView([s.lat, s.lon], 13); s._m.openPopup(); });
+}
+
+function drawStatic(){
+  const maps = META.scenarios.filter(k => k.endsWith("_ALL")).map(k => {
+    const [y,a] = k.split("_"), yl = META.years.find(o=>o.key===y).label;
+    return `<a href="maps/${k}.png" target="_blank">${esc(yl)} ${esc(META.avgs[a])}</a>`; });
+  document.getElementById("dl").innerHTML =
+    `<a href="data/max_summary.csv">各情境最大著地濃度彙整（CSV）</a><br><a href="data/schools_all_plants.csv">全部學校濃度總表（CSV）</a>
+     <div class="note" style="margin-top:6px">靜態圖（全部廠）：</div>${maps.join("<br>")}`;
+  let n = "";
+  if (META.filled.length) n += `<div class="warn"><b>自動抓取待核</b>：以下欄位由環境部公開資料自動補入，請人工確認<ul>${
+      META.filled.map(f=>`<li>${esc(f.cno)} ${esc(f.stack_no)}：${esc(f.field)} = ${esc(f.value)}（${esc(f.from)}）</li>`).join("")}</ul></div>`;
+  META.notes.forEach(t => n += `<div class="warn">${esc(t)}</div>`);
+  n += `<p class="note">模式：US EPA AERMOD（DFAULT、鄉村、無建物下洗），地形由 AERMAP 處理；氣象為各年 1–2 月逐時資料。
+    濃度單位 ${esc(META.unit)}。風向為氣象慣例之「來向」，地圖箭頭指向下風。「111–115年綜合」之短期值取五年中最大者、平均值取五年平均。</p>`;
+  n += `<details><summary>執行紀錄</summary><pre style="white-space:pre-wrap;font-size:11px">${esc(META.logs.join("\n"))}</pre></details>`;
+  document.getElementById("notes").innerHTML = n;
+}
+init();
+</script>
+</body>
+</html>

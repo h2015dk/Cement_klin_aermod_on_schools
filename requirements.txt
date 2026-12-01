@@ -1,0 +1,10 @@
+numpy
+pandas
+openpyxl
+pyyaml
+pyproj
+scipy
+matplotlib
+requests
+playwright
+contextily

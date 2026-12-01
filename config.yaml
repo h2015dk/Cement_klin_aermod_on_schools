@@ -1,0 +1,67 @@
+# ============================================================
+# 宜蘭縣、花蓮縣水泥業戴奧辛 AERMOD 最大著地濃度模擬 — 設定檔
+# 標示【需查證】者為 Claude 依一般資料預填，執行前請確認
+# ============================================================
+project_title: "宜花地區水泥業戴奧辛 AERMOD 模擬"
+
+# 模擬年份（西元）：111–115 年 = 2022–2026；只跑 1～2 月
+years: [2022, 2023, 2024, 2025, 2026]
+months: [1, 2]
+
+# 座標：輸入用 TWD97 TM2(121) = EPSG:3826；AERMOD/AERMAP 內部用 WGS84 UTM 51N
+input_epsg: 3826
+model_epsg: 32651
+utm_zone: 51
+
+# 排放率單位換算：SRCPARAM 用 g/s，EMISUNIT 1e12 → 輸出 pg/m³（即 pg-TEQ/m³）
+emis_unit_factor: 1.0e+12
+conc_unit: "pg-TEQ/m³"
+
+# 同一管道有多筆檢測時取：max（保守，預設）/ latest / mean
+emission_basis: max
+
+# 受體網格（以各排放源為中心，取聯集後去重）
+receptors:
+  rings:               # [半徑 km, 網格間距 m]
+    - [3, 200]
+    - [10, 500]
+    - [25, 1000]
+  aermod_valid_km: 50  # 超過此距離之學校仍計算，但網頁標註「超出 AERMOD 建議適用範圍」
+
+# 地形：data/dem/ 內若有 GeoTIFF（WGS84 經緯度或 UTM）就用；否則自動下載 Copernicus GLO-90
+dem:
+  auto_source: copernicus90
+  tiles: ["N23_00_E121_00", "N24_00_E121_00"]
+
+# 學校：Excel「學校清單」工作表有資料就用；否則自動從 OpenStreetMap 抓取
+schools:
+  counties: ["宜蘭縣", "花蓮縣"]
+  osm_amenity: ["school", "kindergarten", "college", "university"]
+
+# 氣象：放 AERMET 處理後的 SFC/PFL（建議用環境部空氣品質模式支援中心提供之年檔）
+# 路徑樣式中的 {year} 為西元年
+met_stations:
+  SUAO:
+    name: "蘇澳"
+    sfc: "data/met/SUAO/{year}.SFC"
+    pfl: "data/met/SUAO/{year}.PFL"
+    surf_id: 467060      # 【需查證】以 SFC 檔頭為準
+    ua_id: 46699         # 【需查證】花蓮探空站
+    profbase_m: 24.9     # 【需查證】地面站海拔高度
+  HUALIEN:
+    name: "花蓮"
+    sfc: "data/met/HUALIEN/{year}.SFC"
+    pfl: "data/met/HUALIEN/{year}.PFL"
+    surf_id: 466990      # 【需查證】
+    ua_id: 46699         # 【需查證】
+    profbase_m: 16.1     # 【需查證】
+
+# 廠區清單：id 須與 Excel「廠區代碼」一致；met 指定採用哪一個氣象站
+# met 分派為 Claude 依距離所做的預設（推論），和平廠介於蘇澳與花蓮站之間，請依代表性判斷
+plants:
+  - {id: ACC_HL,  name: "亞洲水泥股份有限公司花蓮製造廠",       county: "花蓮縣", met: HUALIEN}
+  - {id: TCC_HP,  name: "台灣水泥股份有限公司和平分公司和平廠", county: "花蓮縣", met: HUALIEN}
+  - {id: RT_DS,   name: "潤泰精密材料股份有限公司宜蘭冬山廠",   county: "宜蘭縣", met: SUAO}
+  - {id: TCC_SA,  name: "台灣水泥股份有限公司蘇澳廠",           county: "宜蘭縣", met: SUAO}
+  - {id: SD_NSH,  name: "信大水泥股份有限公司南聖湖廠",         county: "宜蘭縣", met: SUAO}
+  - {id: SF_DA,   name: "幸福水泥股份有限公司東澳廠",           county: "宜蘭縣", met: SUAO}
