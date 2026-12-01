@@ -262,8 +262,14 @@ def write_aermap(stacks, rec, dem_files):
     (d / "aermap.inp").write_text("\n".join(L), encoding="ascii")
 
 
+def step(msg):
+    print(f"[{datetime.now():%H:%M:%S}] {msg}", flush=True)
+
+
 def main():
+    step("1/5 讀取 Excel 排放源資料")
     rows = read_stacks()
+    step(f"    讀到 {len(rows)} 列納入模擬；檢查缺漏並嘗試自動補值")
     rows, filled = fill_missing(rows, REQ, log)
     stacks, problems = finalize_stacks(rows)
     if problems:
@@ -271,9 +277,13 @@ def main():
     if stacks.empty:
         print("\n".join(log))
         sys.exit("沒有可模擬的排放源，請檢查 Excel。")
+    step(f"2/5 排放源 {len(stacks)} 根煙囪；讀取學校清單並定位")
     schools = read_schools()
+    step(f"3/5 建立受體（學校 {len(schools)} 所）")
     rec = build_receptors(stacks, schools)
+    step(f"4/5 準備地形 DEM（受體 {len(rec)} 點）")
     dem = prepare_dem(stacks, rec)
+    step("5/5 寫出 AERMAP 輸入檔")
     write_aermap(stacks, rec, dem)
     stacks.to_csv(WORK / "stacks.csv", index=False, encoding="utf-8-sig")
     rec.to_csv(WORK / "receptors.csv", index=False)

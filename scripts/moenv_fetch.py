@@ -30,8 +30,9 @@ def fetch_ems_dioxin(cno, api_key, log):
         log.append(f"{cno}: 未設定 MOENV_API_KEY，略過 EMS_S_10")
         return []
     try:
+        print(f"EMS_S_10 查詢 {cno}", flush=True)
         r = requests.get(EMS_URL, params={"api_key": api_key, "format": "json", "limit": 1000,
-                                          "filters": f"ems_no,EQ,{cno}"}, timeout=60)
+                                          "filters": f"ems_no,EQ,{cno}"}, timeout=30)
         r.raise_for_status()
         js = r.json()
         recs = js.get("records", js) if isinstance(js, dict) else js
@@ -67,8 +68,13 @@ def _walk(obj, found, path=""):
             _walk(v, found, f"{path}[{i}]")
 
 
-def fetch_aodmis(cno, log, levels=range(1, 8)):
+def fetch_aodmis(cno, log, levels=None):
     """回傳候選欄位列表；原始 JSON 與頁面文字存於 work/aodmis/ 供人工核對"""
+    if os.environ.get("AODMIS_FETCH", "1") == "0":
+        log.append("已設定 AODMIS_FETCH=0，略過 aodmis")
+        return []
+    levels = levels or [int(x) for x in os.environ.get("AODMIS_LEVELS", "1,2,3").split(",")]
+    print(f"aodmis 抓取 {cno}（層級 {levels}，每頁最多 30 秒）", flush=True)
     outdir = WORK / "aodmis"
     outdir.mkdir(parents=True, exist_ok=True)
     try:
@@ -92,8 +98,8 @@ def fetch_aodmis(cno, log, levels=range(1, 8)):
                         pass
             page.on("response", on_resp)
             try:
-                page.goto(AODMIS_URL.format(cno=cno, lv=lv), wait_until="networkidle", timeout=60000)
-                page.wait_for_timeout(2000)
+                page.goto(AODMIS_URL.format(cno=cno, lv=lv), wait_until="domcontentloaded", timeout=30000)
+                page.wait_for_timeout(5000)
                 text = page.inner_text("body")
             except Exception as e:  # noqa
                 log.append(f"{cno} lv{lv}: 頁面載入失敗 {e}")

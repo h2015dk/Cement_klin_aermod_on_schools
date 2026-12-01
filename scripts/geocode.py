@@ -45,7 +45,8 @@ nwr["amenity"~"^(school|kindergarten|college|university)$"]["name"](area.a);
 out center tags;"""
     for url in ("https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter"):
         try:
-            r = requests.post(url, data={"data": q}, timeout=240, headers=UA)
+            print(f"  Overpass 查詢 {county}：{url}", flush=True)
+            r = requests.post(url, data={"data": q}, timeout=150, headers=UA)
             r.raise_for_status()
             out = []
             for e in r.json()["elements"]:
@@ -60,18 +61,30 @@ out center tags;"""
     return []
 
 
+NOMI = {"fail": 0, "off": False}
+
+
 def nominatim(q, county):
+    """單次查詢最多 20 秒；連續 5 次連線失敗或被拒就停用，避免整個前處理卡住"""
+    if NOMI["off"]:
+        return None
     b = BBOX[county]
     try:
-        r = requests.get("https://nominatim.openstreetmap.org/search", headers=UA, timeout=60,
+        r = requests.get("https://nominatim.openstreetmap.org/search", headers=UA, timeout=20,
                          params={"q": q, "format": "json", "limit": 1, "countrycodes": "tw",
                                  "viewbox": f"{b[0]},{b[3]},{b[2]},{b[1]}", "bounded": 1})
         time.sleep(1.1)   # Nominatim 使用規範：每秒最多 1 次
+        r.raise_for_status()
+        NOMI["fail"] = 0
         js = r.json()
         if js:
             return float(js[0]["lon"]), float(js[0]["lat"])
-    except Exception:  # noqa
-        time.sleep(1.1)
+    except Exception as ex:  # noqa
+        NOMI["fail"] += 1
+        print(f"  Nominatim 失敗（{NOMI['fail']}）：{ex}", flush=True)
+        if NOMI["fail"] >= 5:
+            NOMI["off"] = True
+            print("  Nominatim 連續失敗 5 次，其餘學校不再查詢", flush=True)
     return None
 
 
@@ -86,7 +99,10 @@ def geocode_schools(schools, log):
             for n in f["names"]:
                 idx.setdefault((county, norm(n)), []).append(f)
     stat = {}
-    for s in todo:
+    print(f"學校定位：{len(todo)} 所需定位，OSM 校名索引 {len(idx)} 筆", flush=True)
+    for k, s in enumerate(todo, 1):
+        if k % 20 == 0:
+            print(f"  定位進度 {k}/{len(todo)}", flush=True)
         key = (s["county"], norm(s["name"]))
         hit = [f for f in idx.get(key, []) if inside(s["county"], f["lon"], f["lat"])]
         if hit:
@@ -103,5 +119,7 @@ def geocode_schools(schools, log):
             else:
                 s["geo"] = "定位失敗"
         stat[s["geo"].split("（")[0]] = stat.get(s["geo"].split("（")[0], 0) + 1
+    if NOMI["off"]:
+        log.append("Nominatim 無法連線或被拒，部分學校未定位，請在 Excel 補座標")
     log.append("學校定位：" + "、".join(f"{k} {v} 所" for k, v in stat.items()) + "（請抽查，必要時把正確座標填回 Excel）")
     return schools
