@@ -1,0 +1,123 @@
+name: AERMOD 戴奧辛模擬
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "data/input/**"
+      - "data/met/**"
+      - "data/dem/**"
+      - "config.yaml"
+      - "scripts/**"
+      - "web/**"
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: aermod
+  cancel-in-progress: true
+
+jobs:
+  model:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: 安裝系統套件
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gfortran gdal-bin unzip fonts-noto-cjk
+
+      - name: 安裝 Python 套件
+        run: |
+          pip install -q -r requirements.txt
+          python -m playwright install --with-deps chromium
+
+      - name: 快取 AERMOD／AERMAP 執行檔
+        uses: actions/cache@v4
+        with:
+          path: bin
+          key: epa-exe-${{ hashFiles('scripts/build_epa.sh') }}
+
+      - name: 編譯 AERMOD／AERMAP
+        run: bash scripts/build_epa.sh
+
+      - name: 前處理（Excel、補缺資料、學校、受體、地形）
+        env:
+          MOENV_API_KEY: ${{ secrets.MOENV_API_KEY }}
+        run: python scripts/prepare.py | tee -a $GITHUB_STEP_SUMMARY
+
+      - name: 快取 AERMAP 結果
+        id: aermap-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            work/aermap/receptors.rou
+            work/aermap/sources.sou
+          key: aermap-${{ hashFiles('work/aermap/aermap.inp') }}
+
+      - name: 執行 AERMAP
+        if: steps.aermap-cache.outputs.cache-hit != 'true'
+        working-directory: work/aermap
+        run: |
+          ../../bin/aermap aermap.inp || ../../bin/aermap
+          test -s receptors.rou && test -s sources.sou
+          tail -n 30 aermap.out || true
+
+      - name: 產生 AERMOD 輸入檔
+        run: python scripts/write_aermod.py | tee -a $GITHUB_STEP_SUMMARY
+
+      - name: 平行執行 AERMOD
+        run: |
+          ls -d work/runs/*/ | xargs -P "$(nproc)" -I{} bash -c 'cd {} && ../../../bin/aermod aermod.inp > run.log 2>&1 || ../../../bin/aermod >> run.log 2>&1; echo "完成 {}"'
+          fail=0
+          for d in work/runs/*/; do
+            if ! grep -q "AERMOD Finishes Successfully" "$d/aermod.out" 2>/dev/null; then
+              echo "::error::$d 執行失敗"; tail -n 40 "$d/aermod.out" "$d/errors.out" 2>/dev/null; fail=1
+            fi
+          done
+          exit $fail
+
+      - name: 後處理與網頁
+        run: python scripts/postprocess.py
+
+      - name: 保存模擬原始檔
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: aermod-work
+          path: |
+            work/**/*.inp
+            work/**/*.out
+            work/**/*.plt
+            work/*.csv
+            work/*.json
+            work/*.txt
+            work/aodmis/**
+          retention-days: 30
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: model
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
