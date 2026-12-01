@@ -1,96 +1,75 @@
 #!/usr/bin/env bash
 # 下載 EPA AERMOD／AERMAP 原始碼並以 gfortran 編譯（結果放 bin/，由 Actions 快取）
-# 1) zip 內若附 EPA 的 gfortran 批次檔，照其順序與參數編譯，第一個失敗即停並印出錯誤
-# 2) 否則：module 檔先編、其餘多輪重試；報錯時優先列出「非 module 缺檔」的根因
-set -euo pipefail
+# 編譯參數比照 EPA 原始碼所附 gfortran 批次檔：-O2 -fbounds-check -Wuninitialized（固定格式，不加行長或自由格式選項）
+set -uo pipefail
 AERMOD_URL="${AERMOD_URL:-https://gaftp.epa.gov/Air/aqmg/SCRAM/models/preferred/aermod/aermod_source.zip}"
 AERMAP_URL="${AERMAP_URL:-https://gaftp.epa.gov/Air/aqmg/SCRAM/models/related/aermap/aermap_source.zip}"
+# EPA 網站無法下載時的備援（第三方 GitHub 鏡像，非 EPA 官方；版本以執行紀錄顯示者為準）
+AERMOD_MIRROR="${AERMOD_MIRROR:-https://codeload.github.com/attoloop/PermitForge/zip/refs/heads/main}"
+AERMAP_MIRROR="${AERMAP_MIRROR:-https://codeload.github.com/sudo-KNO3/aermod-modernization/zip/refs/heads/master}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+FLAGS="-O2 -fbounds-check -Wuninitialized"
 mkdir -p "$ROOT/bin" "$ROOT/build"
-gfortran --version | head -1
 
-compile () {  # $1=檔名 $2=log目錄 ；其餘用全域 FLAGS
-  gfortran $FLAGS -c "$1" >"$2/$1.log" 2>&1
-}
-
-build () {  # $1=名稱 $2=URL
-  local name=$1 url=$2
-  if [ -x "$ROOT/bin/$name" ]; then echo "$name 已存在（快取）"; return; fi
-  local d="$ROOT/build/$name"; rm -rf "$d"; mkdir -p "$d/logs"
-  curl -fsSL --retry 3 -o "$d/src.zip" "$url"
-  unzip -q -o "$d/src.zip" -d "$d/src"
-
-  # 以定義 MODULE MAIN1 的檔案所在目錄為原始碼目錄
-  local modfile
-  modfile=$(grep -rilE '^[[:space:]]*MODULE[[:space:]]+MAIN1([[:space:]]|$)' "$d/src" \
-            --include='*.f' --include='*.F' --include='*.f90' --include='*.for' | head -1 || true)
-  if [ -z "$modfile" ]; then
-    echo "::error::$name：zip 內找不到定義 MODULE MAIN1 的檔案，下載內容可能不對"
-    find "$d/src" -maxdepth 3 | head -60; exit 1
-  fi
-  local src; src=$(dirname "$modfile"); cd "$src"
-  echo "$name 原始碼目錄：${src#$ROOT/}（MAIN1 定義於 $(basename "$modfile")）"
-
-  # ---------- 方法 1：EPA 附的 gfortran 批次檔 ----------
-  local bat; bat=$(ls -1 *.bat 2>/dev/null | grep -i gfortran | head -1 || true)
-  local -a order=()
-  if [ -n "$bat" ]; then
-    local cl; cl=$(tr -d '\r' < "$bat" | grep -iE '^[[:space:]]*gfortran([[:space:]]|$)' | grep -E '(^|[[:space:]])-c([[:space:]]|$)' || true)
-    mapfile -t order < <(echo "$cl" | grep -oiE '[A-Za-z0-9_]+\.(f|f90|for)\b' | awk '!s[$0]++')
-    FLAGS=$(echo "$cl" | head -1 | tr ' ' '\n' | grep -E '^-' | grep -vE '^-(c|o|static)$' | tr '\n' ' ' || true)
-  fi
-
-  local f
-  if [ ${#order[@]} -gt 0 ]; then
-    echo "採用 $bat 的編譯順序（${#order[@]} 檔），參數：$FLAGS"
-    for f in "${order[@]}"; do
-      [ -f "$f" ] || f=$(ls -1 | grep -ix "$f" | head -1 || true)
-      [ -n "$f" ] || { echo "::warning::批次檔列出的檔案不存在，略過"; continue; }
-      if ! compile "$f" "$d/logs"; then
-        echo "::error::$name：$f 編譯失敗（以下為 gfortran 原始訊息）"
-        head -40 "$d/logs/$f.log"; exit 1
-      fi
-    done
-  else
-    # ---------- 方法 2：module 先編 + 多輪重試 ----------
-    echo "zip 內無 gfortran 批次檔，改用自動相依重試"
-    FLAGS="-O2 -std=legacy -fallow-argument-mismatch"
-    local -a all mods rest todo
-    mapfile -t all < <(ls -1 *.f *.F *.f90 *.for 2>/dev/null || true)
-    mapfile -t mods < <(grep -liP '^\s*MODULE\s+(?!PROCEDURE\b)\w+' "${all[@]}" 2>/dev/null || true)
-    mapfile -t rest < <(printf '%s\n' "${all[@]}" | grep -vxF -f <(printf '%s\n' "${mods[@]}") || true)
-    todo=( "$(basename "$modfile")" $(printf '%s\n' "${mods[@]}" | grep -vx "$(basename "$modfile")" || true) "${rest[@]}" )
-    local pass mode=0
-    for pass in $(seq 1 12); do
-      local -a fail=()
-      for f in "${todo[@]}"; do compile "$f" "$d/logs" || fail+=("$f"); done
-      [ ${#fail[@]} -eq 0 ] && { todo=(); break; }
-      if [ ${#fail[@]} -eq ${#todo[@]} ]; then   # 無進展 → 換格式設定
-        mode=$((mode + 1))
-        case $mode in
-          1) FLAGS="$FLAGS -ffixed-line-length-132"; echo "第 $pass 輪無進展，改用固定格式 132 欄" ;;
-          2) FLAGS="${FLAGS/-ffixed-line-length-132/} -ffree-form -ffree-line-length-none"; echo "第 $pass 輪無進展，改用自由格式" ;;
-          *) break ;;
-        esac
-      fi
-      todo=("${fail[@]}")
-    done
-    if [ ${#todo[@]} -gt 0 ]; then
-      echo "::error::$name：${#todo[@]} 個檔案編譯失敗，以下先列出根因（非 module 缺檔）："
-      local shown=0
-      for f in "${todo[@]}"; do
-        if ! grep -q "Cannot open module file" "$d/logs/$f.log"; then
-          echo "----- $f -----"; head -30 "$d/logs/$f.log"; shown=$((shown + 1))
-          [ $shown -ge 3 ] && break
-        fi
-      done
-      [ $shown -eq 0 ] && { echo "----- ${todo[0]} -----"; head -30 "$d/logs/${todo[0]}.log"; }
-      exit 1
+build () {  # $1=名稱 $2=官方URL $3=備援URL
+  local name=$1 url=$2 mirror=${3:-}
+  if [ -x "$ROOT/bin/$name" ]; then echo "$name 已存在（快取）"; return 0; fi
+  local d="$ROOT/build/$name"; rm -rf "$d"; mkdir -p "$d"; cd "$d" || return 1
+  echo "下載 $url"
+  if ! curl -fsSL --retry 3 --retry-delay 5 --max-time 600 -o src.zip "$url"; then
+    if [ -n "$mirror" ]; then
+      echo "::warning::$name 官方下載失敗，改用第三方鏡像：$mirror"
+      curl -fsSL --retry 3 --retry-delay 5 --max-time 600 -o src.zip "$mirror" \
+        || { echo "::error::$name 原始碼下載失敗（官方與鏡像皆失敗）"; return 1; }
+    else
+      echo "::error::$name 原始碼下載失敗：$url"; return 1
     fi
   fi
+  unzip -q -o src.zip || { echo "::error::$name 壓縮檔解壓失敗"; return 1; }
+  # 找出含主程式 <名稱>.f 的資料夾
+  local src
+  src=$(find . -type f -iname "${name}.f" -printf '%h\n' | head -1)
+  [ -n "$src" ] || { echo "::error::$name 壓縮檔內找不到 Fortran 原始碼"; return 1; }
+  cd "$src" || return 1
+  echo "原始碼資料夾：$src"
 
-  gfortran $FLAGS -o "$ROOT/bin/$name" *.o
+  # 1) 優先依 EPA 附的 gfortran 批次檔順序
+  local -a order=()
+  local bat
+  bat=$(ls -1 | grep -i 'gfortran' | grep -i -E '64|\.bat$|\.sh$' | head -1 || true)
+  if [ -n "$bat" ]; then
+    mapfile -t order < <(tr -d '\r' < "$bat" | grep -i -- ' -c ' | grep -o -i -E '[A-Za-z0-9_]+\.f(90)?\b' | awk '!s[tolower($0)]++')
+    echo "依 $bat 編譯順序（${#order[@]} 個檔）"
+  fi
+  # 2) 沒有批次檔：module 檔優先，其餘多輪重試解決相依
+  if [ ${#order[@]} -eq 0 ]; then
+    mapfile -t order < <( (ls -1 *.f *.f90 2>/dev/null | grep -i -E '^(mod|modules)'; ls -1 *.f *.f90 2>/dev/null | grep -v -i -E '^(mod|modules)') )
+    echo "無批次檔，依 module 優先＋多輪重試（${#order[@]} 個檔）"
+  fi
+
+  local -a todo=("${order[@]}") fail=()
+  local pass f
+  for pass in 1 2 3 4 5 6; do
+    fail=()
+    for f in "${todo[@]}"; do
+      gfortran $FLAGS -c "$f" > /dev/null 2>&1 || fail+=("$f")
+    done
+    [ ${#fail[@]} -eq 0 ] && break
+    [ ${#fail[@]} -eq ${#todo[@]} ] && break      # 無進展
+    todo=("${fail[@]}")
+  done
+  if [ ${#fail[@]} -gt 0 ]; then
+    echo "::error::$name 編譯失敗：${fail[*]}"
+    for f in "${fail[@]}"; do echo "----- $f -----"; gfortran $FLAGS -c "$f" 2>&1 | head -20; done
+    return 1
+  fi
+  local -a objs=()
+  for f in "${order[@]}"; do objs+=("${f%.*}.o"); done
+  gfortran -O2 -o "$ROOT/bin/$name" "${objs[@]}" || { echo "::error::$name 連結失敗"; return 1; }
   echo "$name 編譯完成"
 }
-build aermod "$AERMOD_URL"
-build aermap "$AERMAP_URL"
+
+ok=0
+build aermod "$AERMOD_URL" "$AERMOD_MIRROR" || ok=1
+build aermap "$AERMAP_URL" "$AERMAP_MIRROR" || ok=1
+exit $ok

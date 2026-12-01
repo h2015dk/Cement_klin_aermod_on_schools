@@ -201,33 +201,45 @@ def build_receptors(stacks, schools):
 
 
 # ---------- 4. DEM 與 AERMAP ----------
-def prepare_dem():
-    ddir = ROOT / "data" / "dem"
-    user = sorted(ddir.glob("*.tif"))
+def prepare_dem(stacks, rec):
+    """依受體範圍組一張涵蓋全域、無缺值的 DEM（WGS84 經緯度、3 秒網格、Int16、無壓縮）給 AERMAP。
+    海域等無資料處以 0 m 補齊，避免 AERMAP 出現「Domain/受體不在 DEM 內」錯誤。"""
     out = WORK / "dem"
     out.mkdir(exist_ok=True)
-    files = []
+    xs = np.r_[rec.x.values, stacks.x.values]
+    ys = np.r_[rec.y.values, stacks.y.values]
+    lons, lats = co.utm_to_ll.transform([xs.min() - 3000, xs.max() + 3000, xs.min() - 3000, xs.max() + 3000],
+                                        [ys.min() - 3000, ys.min() - 3000, ys.max() + 3000, ys.max() + 3000])
+    lon0, lon1 = min(lons) - 0.05, max(lons) + 0.05
+    lat0, lat1 = min(lats) - 0.05, max(lats) + 0.05
+    user = sorted((ROOT / "data" / "dem").glob("*.tif"))
+    srcs = []
     if user:
         srcs, label = user, "使用者提供 DEM"
     else:
-        srcs, label = [], "Copernicus GLO-90"
-        for t in cfg["dem"]["tiles"]:
-            name = f"Copernicus_DSM_COG_30_{t}_DEM"
-            dst = out / f"{name}_raw.tif"
-            if not dst.exists():
-                url = f"https://copernicus-dem-90m.s3.amazonaws.com/{name}/{name}.tif"
-                r = requests.get(url, timeout=300)
-                r.raise_for_status()
-                dst.write_bytes(r.content)
-            srcs.append(dst)
-    for s in srcs:
-        dst = out / (s.stem.replace("_raw", "") + "_aermap.tif")
-        if not dst.exists():   # AERMAP 不吃壓縮/切塊 COG：轉成無壓縮條帶式 Int16
-            subprocess.run(["gdal_translate", "-q", "-ot", "Int16", "-co", "COMPRESS=NONE",
-                            "-co", "TILED=NO", str(s), str(dst)], check=True)
-        files.append(dst)
-    log.append(f"地形：{label}，{len(files)} 個檔案")
-    return files
+        label = "Copernicus GLO-90"
+        for la in range(math.floor(lat0), math.floor(lat1) + 1):
+            for lo in range(math.floor(lon0), math.floor(lon1) + 1):
+                name = f"Copernicus_DSM_COG_30_N{la:02d}_00_E{lo:03d}_00_DEM"
+                dst = out / f"{name}.tif"
+                if not dst.exists():
+                    r = requests.get(f"https://copernicus-dem-90m.s3.amazonaws.com/{name}/{name}.tif", timeout=300)
+                    if r.status_code in (403, 404):     # 全為海域的圖幅不存在
+                        log.append(f"DEM 圖幅 N{la}E{lo} 不存在（海域），以 0 m 補齊")
+                        continue
+                    r.raise_for_status()
+                    dst.write_bytes(r.content)
+                srcs.append(dst)
+    final = out / "dem_aermap.tif"
+    if final.exists():
+        final.unlink()
+    cmd = ["gdalwarp", "-q", "-t_srs", "EPSG:4326", "-te", f"{lon0:.4f}", f"{lat0:.4f}", f"{lon1:.4f}", f"{lat1:.4f}",
+           "-tr", str(1 / 1200), str(1 / 1200), "-r", "bilinear", "-ot", "Int16",
+           "-srcnodata", "None", "-dstnodata", "None", "-wo", "INIT_DEST=0",
+           "-co", "COMPRESS=NONE", "-co", "TILED=NO"] + [str(s) for s in srcs] + [str(final)]
+    subprocess.run(cmd, check=True)
+    log.append(f"地形：{label}（{len(srcs)} 個來源檔），合併範圍 {lon0:.2f}–{lon1:.2f}E、{lat0:.2f}–{lat1:.2f}N")
+    return [final]
 
 
 def write_aermap(stacks, rec, dem_files):
@@ -261,7 +273,7 @@ def main():
         sys.exit("沒有可模擬的排放源，請檢查 Excel。")
     schools = read_schools()
     rec = build_receptors(stacks, schools)
-    dem = prepare_dem()
+    dem = prepare_dem(stacks, rec)
     write_aermap(stacks, rec, dem)
     stacks.to_csv(WORK / "stacks.csv", index=False, encoding="utf-8-sig")
     rec.to_csv(WORK / "receptors.csv", index=False)

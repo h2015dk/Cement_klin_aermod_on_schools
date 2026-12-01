@@ -90,10 +90,10 @@ for year in cfg["years"]:
               f"   SURFDATA  {sf_id}  {year}", f"   UAIRDATA  {ua_id}  {year}",
               f"   PROFBASE  {profbase}  METERS",
               f"   STARTEND  {year} {m1:02d} 01 01  {year} {m2:02d} {lastday:02d} 24", "ME FINISHED", "",
-              "OU STARTING"]
+              "OU STARTING", "   RECTABLE  ALLAVE  FIRST"]
         for grp in list(groups) + ["ALL"]:
-            L.append(f"   PLOTFILE  1  {grp}  1ST  p1_{grp}.plt")
-            L.append(f"   PLOTFILE  24  {grp}  1ST  p24_{grp}.plt")
+            L.append(f"   PLOTFILE  1  {grp}  FIRST  p1_{grp}.plt")
+            L.append(f"   PLOTFILE  24  {grp}  FIRST  p24_{grp}.plt")
             L.append(f"   PLOTFILE  PERIOD  {grp}  pper_{grp}.plt")
         L += ["OU FINISHED", ""]
         (d / "aermod.inp").write_text("\n".join(L), encoding="ascii")
