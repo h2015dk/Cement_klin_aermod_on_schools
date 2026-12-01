@@ -55,8 +55,12 @@ jobs:
         run: bash scripts/build_epa.sh
 
       - name: 前處理（Excel、補缺資料、學校、受體、地形）
+        timeout-minutes: 45
         env:
           MOENV_API_KEY: ${{ secrets.MOENV_API_KEY }}
+          PYTHONUNBUFFERED: "1"
+          AODMIS_FETCH: "1"        # 改成 "0" 可略過固定源公開平台抓取
+          AODMIS_LEVELS: "1,2,3"
         run: python scripts/prepare.py | tee -a $GITHUB_STEP_SUMMARY
 
       - name: 快取 AERMAP 結果
