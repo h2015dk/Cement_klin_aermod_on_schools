@@ -167,8 +167,8 @@ function drawSchools(){
 
 function windBoxHtml(cn, cm){
   // 懸浮於地圖右上角；箭頭指向下風（風往哪裡吹），文字為氣象慣例的來向
-  const head = `<div class="t">${esc(cn)}最大濃度風向</div>`;
-  if (!cm) return head + `<div class="n">此情境無${esc(cn)}境內受體</div>`;
+  const head = `<div class="t">${esc(cn)}學校最大濃度風向</div>`;
+  if (!cm) return head + `<div class="n">此情境無${esc(cn)}學校資料</div>`;
   const val = `<div class="v">${fmt(cm.value)} ${esc(META.unit)}</div>`;
   const where = `<div class="n">${cm.school ? esc(cm.school) + "｜" : ""}距最近廠 ${cm.dist_km} km</div>`;
   const w = cm.wind;
@@ -198,8 +198,8 @@ function drawWindBoxes(){
     const cn = box.dataset.county, cm = list.find(x => x.county === cn);
     box.innerHTML = windBoxHtml(cn, cm) + (k === 1 ? `<div class="n" style="margin-top:4px">箭頭＝風吹往的方向</div>` : "");
     if (cm) L.marker([cm.lat, cm.lon], {icon:L.divIcon({className:"cmax-icon", html:"★", iconSize:[24,24], iconAnchor:[12,12]}), zIndexOffset:900})
-      .bindTooltip(`${cn}最大`, {direction:"right", offset:[10,0]})
-      .bindPopup(`<b>${esc(cn)}境內最大著地濃度</b><br>${fmt(cm.value)} ${esc(META.unit)}${cm.school ? "<br>" + esc(cm.school) : ""}`)
+      .bindTooltip(`${cn}學校最大`, {direction:"right", offset:[10,0]})
+      .bindPopup(`<b>${esc(cn)}學校最大濃度</b><br>${fmt(cm.value)} ${esc(META.unit)}${cm.school ? "<br>" + esc(cm.school) : ""}`)
       .addTo(maxLayer);
   });
 }

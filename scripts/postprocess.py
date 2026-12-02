@@ -43,6 +43,11 @@ if _gj.exists():
         for _poly in _f["geometry"]["coordinates"]:
             _in |= MplPath(_poly[0]).contains_points(_ll)
         rec_county[_in & (rec_county == "")] = _n
+# 學校受體以 Excel「縣市」欄為準（風向盤取各縣「學校」最大濃度）
+school_county = np.array([""] * NREC, dtype=object)
+for _i, _s in zip(school_idx, schools):
+    school_county[_i] = _s.get("county") or rec_county[_i]
+COUNTIES = COUNTIES or sorted({c for c in school_county if c})
 AVGS = {"1": "1小時最大值", "24": "24小時最大值", "PER": "1–2月平均值"}
 DIRS = ["N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE", "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW"]
 DIRS_ZH = ["北", "北北東", "東北", "東北東", "東", "東南東", "東南", "南南東", "南", "南南西", "西南", "西南西",
@@ -259,7 +264,7 @@ for (yk, avg, grp), s in scen.items():
         mxinfo["school"] = schools[int(rec.school_idx[i])]["name"]
     county_max = []
     for cn in COUNTIES:
-        m_ = (rec_county == cn) & ~np.isnan(vals)
+        m_ = (school_county == cn) & ~np.isnan(vals)
         if not m_.any():
             continue
         j = int(np.flatnonzero(m_)[np.argmax(vals[m_])])
@@ -275,7 +280,7 @@ for (yk, avg, grp), s in scen.items():
         county_max.append(cm)
         wj = cm["wind"] or {}
         summary_rows.append({"年份": ALL_LABEL if yk == "ALL" else f"{roc(yk)}年", "平均時間": AVGS[avg],
-                             "排放源": ("全部廠" if grp == "ALL" else plants_cfg[grp]["name"]) + f"｜{cn}境內最大",
+                             "排放源": ("全部廠" if grp == "ALL" else plants_cfg[grp]["name"]) + f"｜{cn}學校最大",
                              f"最大著地濃度({UNIT})": cm["value"], "發生位置經度": round(lo_, 5),
                              "發生位置緯度": round(la_, 5), "距最近排放源(km)": cm["dist_km"],
                              "發生時間(YYMMDDHH)": date_j or "", "風向(來向,度)": wj.get("wd", ""),
