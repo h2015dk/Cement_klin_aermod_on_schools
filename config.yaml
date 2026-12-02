@@ -4,9 +4,8 @@
 # ============================================================
 project_title: "宜花地區水泥業戴奧辛 AERMOD 模擬"
 
-# 模擬年份（西元）。環境部模式支援中心「自112年1月1日起使用」之 AERMOD 氣象檔為 2018 年（107 年）代表年
-# 若日後取得 2022–2026 年自行處理之 SFC/PFL，改成 [2022, 2023, 2024, 2025, 2026] 即可
-years: [2018]
+# 模擬年份（西元）：模式支援中心 AERMOD 氣象檔現有 2018–2024 年；原規劃 111–115 年中可用 111–113 年
+years: [2022, 2023, 2024]
 months: [1, 2]
 
 # 座標：輸入用 TWD97 TM2(121) = EPSG:3826；AERMOD/AERMAP 內部用 WGS84 UTM 51N
@@ -29,7 +28,12 @@ receptors:
     - [25, 1000]
   aermod_valid_km: 50  # 超過此距離之學校仍計算，但網頁標註「超出 AERMOD 建議適用範圍」
 
-# 地形：data/dem/ 內若有 GeoTIFF（WGS84 經緯度或 UTM）就用；否則自動下載 Copernicus GLO-90
+# 地形來源：ter＝環境部模式支援中心 .TER 檔（放 data/ter/，原檔名，免跑 AERMAP）；aermap＝自行以 DEM 跑 AERMAP
+terrain:
+  source: ter
+  ter_dir: data/ter
+
+# 以下僅 terrain.source 為 aermap 時使用：data/dem/ 有 GeoTIFF 就用，否則自動下載 Copernicus GLO-90
 dem:
   auto_source: copernicus90
   tiles: ["N23_00_E121_00", "N24_00_E121_00"]
@@ -40,15 +44,15 @@ schools:
   osm_amenity: ["school", "kindergarten", "college", "university"]
 
 # 氣象：模式支援中心檔案原檔名直接放 data/met/（例：433-3402740-2018.SFC），不必改名
-# 檔名中間 7 碼為網格代碼＝10 km 網格「左下角」TM2 座標（E 3 碼 km ＋ 0 ＋ N 4 碼 km），已由 .TER 檔範圍證實；{year} 為西元年
-# 網格代碼＝ floor(TM2E/10000)*10 、 floor(TM2N/10000)*10 ；下列代碼依約略廠址推估【待核】，取得各廠實際 TM2 後請依此規則修正
+# 檔名中間 7 碼為網格代碼＝10 km 網格「左下角」TM2 座標（E 公里數 3 碼接 N 公里數 4 碼，例 3302710＝E 330 km、N 2710 km），已由 .TER 檔範圍證實；{year} 為西元年
+# 網格代碼＝ floor(TM2E/10000)*10 、 floor(TM2N/10000)*10 ；下列代碼已依 Excel 各廠 TM2 核對（select_ter_files.py 輸出）
 met_stations:
-  G_ACC_HL: {name: "網格待核（亞泥花蓮）",   sfc: "data/met/*-3102660-{year}.SFC", pfl: "data/met/*-3102660-{year}.PFL"}
-  G_TCC_HP: {name: "網格待核（台泥和平）",   sfc: "data/met/*-3202680-{year}.SFC", pfl: "data/met/*-3202680-{year}.PFL"}
-  G_RT_DS:  {name: "網格待核（潤泰冬山）",   sfc: "data/met/*-3202720-{year}.SFC", pfl: "data/met/*-3202720-{year}.PFL"}
-  G_TCC_SA: {name: "網格待核（台泥蘇澳）",   sfc: "data/met/*-3302710-{year}.SFC", pfl: "data/met/*-3302710-{year}.PFL"}
-  G_SD_NSH: {name: "網格待核（信大南聖湖）", sfc: "data/met/*-3302710-{year}.SFC", pfl: "data/met/*-3302710-{year}.PFL"}
-  G_SF_DA:  {name: "網格待核（幸福東澳）",   sfc: "data/met/*-3302710-{year}.SFC", pfl: "data/met/*-3302710-{year}.PFL"}
+  G_ACC_HL: {name: "亞泥花蓮 3102670",   sfc: "data/met/*-3102670-{year}.SFC", pfl: "data/met/*-3102670-{year}.PFL"}
+  G_TCC_HP: {name: "台泥和平 3202680",   sfc: "data/met/*-3202680-{year}.SFC", pfl: "data/met/*-3202680-{year}.PFL"}
+  G_RT_DS:  {name: "潤泰冬山 3202720",   sfc: "data/met/*-3202720-{year}.SFC", pfl: "data/met/*-3202720-{year}.PFL"}
+  G_TCC_SA: {name: "台泥蘇澳 3302720",   sfc: "data/met/*-3302720-{year}.SFC", pfl: "data/met/*-3302720-{year}.PFL"}
+  G_SD_NSH: {name: "信大南聖湖 3302720", sfc: "data/met/*-3302720-{year}.SFC", pfl: "data/met/*-3302720-{year}.PFL"}
+  G_SF_DA:  {name: "幸福東澳 3302710",   sfc: "data/met/*-3302710-{year}.SFC", pfl: "data/met/*-3302710-{year}.PFL"}
 
 # PROFBASE（氣象站地面海拔, m）：程式讀 SFC 檔頭 SF_ID 後查此表【數值需查證】；查不到則用 default 並警告
 station_profbase:
@@ -57,7 +61,8 @@ station_profbase:
   "467080": 7.2    # 宜蘭【需查證】
   "467060": 24.9   # 蘇澳【需查證】
   "466990": 16.1   # 花蓮【需查證】
-  # "000002": ??    # 和平網格 3202680 使用之測站（檔頭 24.31N 121.77E），海拔請查模式中心說明後填入
+  # "000002": ??    # 和平網格 3202680 使用之測站（檔頭 24.31N 121.77E），海拔查得後取消註解並填入
+  # "000010": ??    # 112年起冬山、蘇澳網格使用之測站，海拔查得後取消註解並填入
 
 # 廠區清單：id 須與 Excel「廠區代碼」一致；met 指定採用哪一個氣象站
 plants:

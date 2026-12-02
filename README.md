@@ -5,7 +5,7 @@
 
 ## 🌐 模擬結果網頁
 
-**https://h2015dk.github.io/<repo名稱>/**　← 請把 `<repo名稱>` 換成本 repo 名稱
+**https://h2015dk.github.io/Cement_klin_aermod_on_schools/**
 
 - 網址以 repo 的 **Settings → Pages** 頁面上方顯示者為準。
 - 每次 workflow 執行成功後自動更新；瀏覽器若顯示舊結果請按 `Ctrl + F5`。
@@ -21,7 +21,7 @@
 | 污染物 | 戴奧辛（輸出單位 pg-TEQ/m³） |
 | 期間 | 111–113 年（2022–2024）各年 1～2 月逐時 |
 | 氣象 | 環境部空氣品質模式支援中心 AERMOD 網格氣象檔（見 `data/met/README.md`） |
-| 地形 | AERMAP；預設 Copernicus GLO-90，可改放 `data/dem/` 自備 DEM |
+| 地形 | 環境部模式支援中心 .TER（`data/ter/`，免跑 AERMAP）；亦可改回 AERMAP＋DEM（`config.yaml` → `terrain.source`） |
 | 受體 | 各廠周圍巢狀網格（200 m／500 m／1 km）＋兩縣全部學校 |
 
 ## 第一次設定
@@ -33,7 +33,7 @@
 3. （選用）**Settings → Secrets and variables → Actions** 新增 `MOENV_API_KEY`
    （環境部環境資料開放平臺 API 金鑰，缺戴奧辛濃度時查 EMS_S_10 檢測資料用）。
 4. 放入氣象檔：見 `data/met/README.md`。
-5. 填寫 `data/input/stack_data.xlsx`（樣板內附填寫說明）。
+6. 填寫 `data/input/stack_data.xlsx`（樣板內附填寫說明）。
 
 ## 每次執行
 
@@ -49,15 +49,15 @@ GitHub 網頁上傳限制單檔 25 MB、一次 100 個檔；超過或被拒時�
 - **GitHub Desktop**（免指令）：Clone repository → 把檔案複製到本機 repo 資料夾 → Commit to main → Push origin。
 - **命令提示字元**（需安裝 Git）：
   ```
-  git clone https://github.com/h2015dk/<repo名稱>.git
-  cd <repo名稱>
+  git clone https://github.com/h2015dk/Cement_klin_aermod_on_schools.git
+  cd Cement_klin_aermod_on_schools
   copy "C:\Users\7162\Downloads\AERMOD_2018-2024\水泥窯使用\*.SFC" data\met\
   copy "C:\Users\7162\Downloads\AERMOD_2018-2024\水泥窯使用\*.PFL" data\met\
   git add data/met
   git commit -m "新增氣象檔"
   git push
   ```
-- 批次刪除：網頁進入資料夾 →「⋯」→ **Delete directory**；只刪部分檔案用 `https://github.dev/h2015dk/<repo名稱>`。
+- 批次刪除：網頁進入資料夾 →「⋯」→ **Delete directory**；只刪部分檔案用 `https://github.dev/h2015dk/Cement_klin_aermod_on_schools`。
 
 ## 資料夾結構
 
@@ -107,7 +107,7 @@ Excel「學校清單」已填 254 所（宜蘭國中小依宜蘭縣教育網、�
 - 未納入建物下洗（無 BPIP 資料）；採鄉村模式。
 - 距排放源超過 50 km 之學校仍計算，但已超出 AERMOD 一般建議適用距離，網頁會標註。
 - aodmis 公開平台自動抓取採啟發式欄位對應，結果一律標示「自動抓取待核」。
-- Copernicus 90 m DEM 在陡峭海岸山地解析度有限；可下載廠址網格之模式中心 .TER 與 AERMAP 結果比對。
+- 地形採模式中心 .TER，受體與學校以 100 m 格點雙線性內插；無 .TER 檔之網格（外海）以高程 0 m 計，執行紀錄會列出。
 
 ## 重製 Excel 樣板
 

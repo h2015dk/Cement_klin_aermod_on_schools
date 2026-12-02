@@ -1,8 +1,16 @@
 """學校定位：Excel 未給座標的學校，先以校名比對 OpenStreetMap 學校圖徵，
 失敗再用 Nominatim 查地址／校名。結果一律標示定位方式，供人工抽查。"""
+import json
 import re
 import time
 import requests
+from common import WORK
+
+CACHE = WORK / "geocode_cache.json"     # 由 Actions cache 跨次保留，成功定位過的學校下次直接沿用
+OVERPASS = ["https://overpass-api.de/api/interpreter",
+            "https://overpass.private.coffee/api/interpreter",
+            "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
+            "https://overpass.kumi.systems/api/interpreter"]
 
 TOWNS = ("宜蘭市 羅東鎮 蘇澳鎮 頭城鎮 礁溪鄉 壯圍鄉 員山鄉 冬山鄉 五結鄉 三星鄉 大同鄉 南澳鄉 "
          "花蓮市 鳳林鎮 玉里鎮 新城鄉 吉安鄉 壽豐鄉 光復鄉 豐濱鄉 瑞穗鄉 富里鄉 秀林鄉 萬榮鄉 卓溪鄉").split()
@@ -43,10 +51,10 @@ def osm_schools(county, log):
 area["name"="{county}"]["boundary"="administrative"]->.a;
 nwr["amenity"~"^(school|kindergarten|college|university)$"]["name"](area.a);
 out center tags;"""
-    for url in ("https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter"):
+    for url in OVERPASS:
         try:
             print(f"  Overpass 查詢 {county}：{url}", flush=True)
-            r = requests.post(url, data={"data": q}, timeout=150, headers=UA)
+            r = requests.post(url, data={"data": q}, timeout=90, headers=UA)
             r.raise_for_status()
             out = []
             for e in r.json()["elements"]:
@@ -55,9 +63,12 @@ out center tags;"""
                 names = {e["tags"].get(k) for k in ("name", "name:zh", "official_name", "alt_name", "short_name")} - {None}
                 if lat and lon:
                     out.append({"names": names, "lat": lat, "lon": lon})
+            print(f"  → 取得 {len(out)} 筆", flush=True)
             return out
         except Exception as ex:  # noqa
-            log.append(f"Overpass {url} 失敗：{ex}")
+            print(f"  → 失敗：{str(ex)[:120]}", flush=True)
+            log.append(f"Overpass {url}（{county}）失敗：{str(ex)[:120]}")
+    log.append(f"⚠ {county} 所有 Overpass 伺服器皆失敗，該縣學校改用 Nominatim 逐筆查詢（成功率較低）")
     return []
 
 
@@ -90,8 +101,22 @@ def nominatim(q, county):
 
 def geocode_schools(schools, log):
     """schools: list of dict(name, county, addr, lon, lat)；就地補 lon/lat 與 geo 欄位"""
+    cache = {}
+    if CACHE.exists():
+        try:
+            cache = json.loads(CACHE.read_text(encoding="utf-8"))
+        except Exception:  # noqa
+            cache = {}
+    n_cached = 0
+    for s in schools:
+        c = cache.get(f"{s['county']}|{s['name']}")
+        if s.get("lon") is None and c:
+            s["lon"], s["lat"], s["geo"] = c["lon"], c["lat"], c["geo"] + "（前次快取）"
+            n_cached += 1
     todo = [s for s in schools if s.get("lon") is None]
+    print(f"學校定位：沿用前次快取 {n_cached} 所，尚需定位 {len(todo)} 所", flush=True)
     if not todo:
+        log.append(f"學校定位：全部沿用前次快取（{n_cached} 所）")
         return schools
     idx = {}
     for county in sorted({s["county"] for s in todo}):
@@ -99,7 +124,7 @@ def geocode_schools(schools, log):
             for n in f["names"]:
                 idx.setdefault((county, norm(n)), []).append(f)
     stat = {}
-    print(f"學校定位：{len(todo)} 所需定位，OSM 校名索引 {len(idx)} 筆", flush=True)
+    print(f"  OSM 校名索引 {len(idx)} 筆", flush=True)
     for k, s in enumerate(todo, 1):
         if k % 20 == 0:
             print(f"  定位進度 {k}/{len(todo)}", flush=True)
@@ -110,16 +135,28 @@ def geocode_schools(schools, log):
             s["geo"] = "OSM校名比對" + ("（同名多筆，取第一筆）" if len({(h['lat'], h['lon']) for h in hit}) > 1 else "")
         else:
             res = None
+            tries = []
             if s.get("addr"):
-                res, s["geo"] = nominatim(s["addr"], s["county"]), "Nominatim地址"
+                tries.append((s["addr"], "Nominatim地址"))
+            tries.append((f"{s['name']} {s['county']}", "Nominatim校名"))
+            short = norm(s["name"])
+            if short != s["name"]:
+                tries.append((f"{short} {s['county']}", "Nominatim簡稱"))
+            for q, label in tries:
+                res = nominatim(q, s["county"])
+                if res and inside(s["county"], *res):
+                    s["lon"], s["lat"], s["geo"] = res[0], res[1], label
+                    break
+                res = None
             if not res:
-                res, s["geo"] = nominatim(f"{s['name']} {s['county']}", s["county"]), "Nominatim校名"
-            if res and inside(s["county"], *res):
-                s["lon"], s["lat"] = res
-            else:
                 s["geo"] = "定位失敗"
         stat[s["geo"].split("（")[0]] = stat.get(s["geo"].split("（")[0], 0) + 1
+        if s.get("lon") is not None:
+            cache[f"{s['county']}|{s['name']}"] = {"lon": s["lon"], "lat": s["lat"], "geo": s["geo"]}
+    CACHE.parent.mkdir(exist_ok=True)
+    CACHE.write_text(json.dumps(cache, ensure_ascii=False, indent=0), encoding="utf-8")
     if NOMI["off"]:
         log.append("Nominatim 無法連線或被拒，部分學校未定位，請在 Excel 補座標")
-    log.append("學校定位：" + "、".join(f"{k} {v} 所" for k, v in stat.items()) + "（請抽查，必要時把正確座標填回 Excel）")
+    log.append(f"學校定位：沿用快取 {n_cached} 所；本次 " + "、".join(f"{k} {v} 所" for k, v in stat.items())
+               + "（請抽查，必要時把正確座標填回 Excel）")
     return schools

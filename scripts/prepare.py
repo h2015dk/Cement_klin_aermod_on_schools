@@ -128,6 +128,8 @@ def read_schools():
     bad = [s for s in rows if s["lon"] is None]
     if bad:
         log.append(f"下列 {len(bad)} 所學校定位失敗、未納入模擬，請在 Excel 補座標：" + "、".join(s["name"] for s in bad))
+        pd.DataFrame([{"學校代碼": s["code"], "學校名稱": s["name"], "縣市": s["county"], "地址": s["addr"]}
+                      for s in bad]).to_csv(WORK / "schools_failed.csv", index=False, encoding="utf-8-sig")
     rows = [s for s in rows if s["lon"] is not None]
     log.append(f"學校：採用 Excel 學校清單 {len(rows)} 所")
     return rows
@@ -242,24 +244,80 @@ def prepare_dem(stacks, rec):
     return [final]
 
 
-def write_aermap(stacks, rec, dem_files):
+def write_aermap(stacks, rec, dem_files, nparts=None):
+    """AERMAP 單執行緒很慢：受體切成多份（預設＝CPU 核心數），各自一個資料夾平行執行，最後再合併"""
+    import os
+    nparts = nparts or max(1, os.cpu_count() or 1)
     d = WORK / "aermap"
     d.mkdir(exist_ok=True)
     xs = np.r_[rec.x.values, stacks.x.values]
     ys = np.r_[rec.y.values, stacks.y.values]
     z = cfg["utm_zone"]
-    L = ["CO STARTING", "   TITLEONE  Cement dioxin AERMAP", "   DATATYPE  NED"]
-    L += [f"   DATAFILE  ../dem/{f.name}" for f in dem_files]
-    L += [f"   DOMAINXY  {xs.min() - 2000:.0f} {ys.min() - 2000:.0f} {z} {xs.max() + 2000:.0f} {ys.max() + 2000:.0f} {z}",
-          f"   ANCHORXY  0 0 0 0 {z} 4", "   RUNORNOT  RUN", "CO FINISHED", "", "SO STARTING"]
+    head = ["CO STARTING", "   TITLEONE  Cement dioxin AERMAP", "   DATATYPE  NED"]
+    head += [f"   DATAFILE  ../../dem/{f.name}" for f in dem_files]
+    head += [f"   DOMAINXY  {xs.min() - 2000:.0f} {ys.min() - 2000:.0f} {z} {xs.max() + 2000:.0f} {ys.max() + 2000:.0f} {z}",
+             f"   ANCHORXY  0 0 0 0 {z} 4", "   RUNORNOT  RUN", "CO FINISHED", "", "SO STARTING"]
     for _, s in stacks.iterrows():
-        L.append(f"   LOCATION  {s.src_id}  POINT  {s.x:.1f}  {s.y:.1f}")
-    L += ["SO FINISHED", "", "RE STARTING"]
-    for _, r in rec.iterrows():
-        L.append(f"   DISCCART  {r.x:.1f}  {r.y:.1f}")
-    L += ["RE FINISHED", "", "OU STARTING", "   RECEPTOR  receptors.rou", "   SOURCLOC  sources.sou",
-          "OU FINISHED", ""]
-    (d / "aermap.inp").write_text("\n".join(L), encoding="ascii")
+        head.append(f"   LOCATION  {s.src_id}  POINT  {s.x:.1f}  {s.y:.1f}")
+    head += ["SO FINISHED", "", "RE STARTING"]
+    tail = ["RE FINISHED", "", "OU STARTING", "   RECEPTOR  receptors.rou", "   SOURCLOC  sources.sou",
+            "OU FINISHED", ""]
+    pts = [f"   DISCCART  {x:.1f}  {y:.1f}" for x, y in zip(rec.x, rec.y)]
+    for old in d.glob("part*"):
+        import shutil
+        shutil.rmtree(old)
+    for k in range(nparts):
+        pd_ = d / f"part{k:02d}"
+        pd_.mkdir()
+        (pd_ / "aermap.inp").write_text("\n".join(head + pts[k::nparts] + tail), encoding="ascii")
+    # 供快取判斷用：完整輸入（內容變了才重跑 AERMAP）
+    (d / "aermap.inp").write_text("\n".join(head + pts + tail), encoding="ascii")
+    log.append(f"AERMAP：受體 {len(pts)} 點分成 {nparts} 份平行計算")
+
+
+def terrain_from_ter(stacks, rec):
+    """用模式中心 .TER 取得高程，寫出與 AERMAP 相同格式的 receptors.rou／sources.sou"""
+    from pyproj import Transformer
+    from terrain_ter import TerSet
+    ter_dir = ROOT / cfg.get("terrain", {}).get("ter_dir", "data/ter")
+    ts = TerSet(ter_dir)
+    if not ts.files:
+        sys.exit(f"terrain.source 設為 ter，但 {ter_dir} 找不到任何 .TER 檔")
+    to_tm2 = Transformer.from_crs(cfg["model_epsg"], 3826, always_xy=True)
+    d = WORK / "aermap"
+    d.mkdir(exist_ok=True)
+    for f in d.glob("*"):
+        if f.is_file():
+            f.unlink()
+    missing_rec, missing_src = set(), []
+    lines = ["RE ELEVUNIT METERS"]
+    e_all, n_all = to_tm2.transform(rec.x.values, rec.y.values)
+    for (x, y, t), e, n in zip(zip(rec.x, rec.y, rec.type), e_all, n_all):
+        zt, ht, code, ok = ts.sample(e, n)
+        if not ok:
+            missing_rec.add((code, t))
+        lines.append(f"   DISCCART  {x:.2f}  {y:.2f}  {zt:.2f}  {ht:.2f}")
+    (d / "receptors.rou").write_text("\n".join(lines) + "\n", encoding="ascii")
+    src = ["SO ELEVUNIT METERS"]
+    for _, s in stacks.iterrows():
+        e, n = to_tm2.transform(s.x, s.y)
+        zt, ht, code, ok = ts.sample(e, n)
+        if not ok:
+            missing_src.append(f"{s.plant_id}/{s.stack_no}（網格 {code}）")
+        src.append(f"SO LOCATION  {s.src_id}  POINT  {s.x:.2f}  {s.y:.2f}  {zt:.2f}")
+    if missing_src:
+        sys.exit("煙囪所在網格缺 .TER 檔，請補上：" + "、".join(missing_src))
+    (d / "sources.sou").write_text("\n".join(src) + "\n", encoding="ascii")
+    (d / "use_ter").write_text("1", encoding="ascii")
+    sea = sorted({c for c, t in missing_rec if t == "grid"})
+    sch = sorted({c for c, t in missing_rec if t == "school"})
+    log.append(f"地形：模式支援中心 .TER（{ter_dir.name} 內 {len(ts.files)} 檔，實際使用 "
+               f"{sum(1 for v in ts.cache.values() if v is not None)} 格）")
+    if sea:
+        log.append(f"下列網格無 .TER 檔，視為海面（高程 0 m）：{'、'.join(sea)}")
+    if sch:
+        log.append(f"⚠ 有學校落在無 .TER 檔的網格（以 0 m 計，請確認）：{'、'.join(sch)}")
+    (WORK / "ter_cells_missing.txt").write_text("\n".join(sorted({c for c, _ in missing_rec})), encoding="utf-8")
 
 
 def step(msg):
@@ -281,10 +339,15 @@ def main():
     schools = read_schools()
     step(f"3/5 建立受體（學校 {len(schools)} 所）")
     rec = build_receptors(stacks, schools)
-    step(f"4/5 準備地形 DEM（受體 {len(rec)} 點）")
-    dem = prepare_dem(stacks, rec)
-    step("5/5 寫出 AERMAP 輸入檔")
-    write_aermap(stacks, rec, dem)
+    if cfg.get("terrain", {}).get("source", "aermap") == "ter":
+        step(f"4/5 由模式中心 .TER 內插受體與煙囪高程（受體 {len(rec)} 點），不需執行 AERMAP")
+        terrain_from_ter(stacks, rec)
+        step("5/5 完成")
+    else:
+        step(f"4/5 準備地形 DEM（受體 {len(rec)} 點）")
+        dem = prepare_dem(stacks, rec)
+        step("5/5 寫出 AERMAP 輸入檔")
+        write_aermap(stacks, rec, dem)
     stacks.to_csv(WORK / "stacks.csv", index=False, encoding="utf-8-sig")
     rec.to_csv(WORK / "receptors.csv", index=False)
     (WORK / "schools.json").write_text(json.dumps(schools, ensure_ascii=False), encoding="utf-8")
