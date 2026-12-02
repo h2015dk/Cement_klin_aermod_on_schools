@@ -28,6 +28,21 @@ NREC = len(rec)
 key2idx = {(round(x, 1), round(y, 1)): i for i, (x, y) in enumerate(zip(rec.x, rec.y))}
 school_idx = np.array([key2idx[(round(s["x"], 1), round(s["y"], 1))] for s in schools], dtype=int)
 grid_mask = (rec.type == "grid").values
+
+# 受體所屬縣市（依 data/county_yilan_hualien.geojson 縣界；海面受體不屬任何縣）
+from matplotlib.path import Path as MplPath
+COUNTIES = []
+rec_county = np.array([""] * NREC, dtype=object)
+_gj = ROOT / "data" / "county_yilan_hualien.geojson"
+if _gj.exists():
+    _ll = np.c_[co.utm_to_ll.transform(rec.x.values, rec.y.values)]
+    for _f in json.loads(_gj.read_text(encoding="utf-8"))["features"]:
+        _n = _f["properties"]["name"]
+        COUNTIES.append(_n)
+        _in = np.zeros(NREC, dtype=bool)
+        for _poly in _f["geometry"]["coordinates"]:
+            _in |= MplPath(_poly[0]).contains_points(_ll)
+        rec_county[_in & (rec_county == "")] = _n
 AVGS = {"1": "1小時最大值", "24": "24小時最大值", "PER": "1–2月平均值"}
 DIRS = ["N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE", "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW"]
 DIRS_ZH = ["北", "北北東", "東北", "東北東", "東", "東南東", "東南", "南南東", "南", "南南西", "西南", "西南西",
@@ -242,13 +257,36 @@ for (yk, avg, grp), s in scen.items():
               "year": yr_of_max, "year_roc": roc(yr_of_max) if yr_of_max else None, "wind": w}
     if rec.type[i] == "school":
         mxinfo["school"] = schools[int(rec.school_idx[i])]["name"]
+    county_max = []
+    for cn in COUNTIES:
+        m_ = (rec_county == cn) & ~np.isnan(vals)
+        if not m_.any():
+            continue
+        j = int(np.flatnonzero(m_)[np.argmax(vals[m_])])
+        lo_, la_ = co.utm_to_ll.transform(rec.x[j], rec.y[j])
+        run_j = s["run"][j] or None
+        date_j = s["dates"][j] or None
+        dj = np.hypot(stacks.x - rec.x[j], stacks.y - rec.y[j])
+        cm = {"county": cn, "value": float(vals[j]), "lat": la_, "lon": lo_,
+              "nearest_plant": stacks.loc[dj.idxmin()].plant_id, "dist_km": round(float(dj.min()) / 1000, 2),
+              "wind": wind_info(run_j, date_j, avg) if avg != "PER" else None}
+        if rec.type[j] == "school":
+            cm["school"] = schools[int(rec.school_idx[j])]["name"]
+        county_max.append(cm)
+        wj = cm["wind"] or {}
+        summary_rows.append({"年份": ALL_LABEL if yk == "ALL" else f"{roc(yk)}年", "平均時間": AVGS[avg],
+                             "排放源": ("全部廠" if grp == "ALL" else plants_cfg[grp]["name"]) + f"｜{cn}境內最大",
+                             f"最大著地濃度({UNIT})": cm["value"], "發生位置經度": round(lo_, 5),
+                             "發生位置緯度": round(la_, 5), "距最近排放源(km)": cm["dist_km"],
+                             "發生時間(YYMMDDHH)": date_j or "", "風向(來向,度)": wj.get("wd", ""),
+                             "風向": wj.get("dir_zh", ""), "風速(m/s)": wj.get("ws", "")})
     tag = f"{yk}_{avg}_{grp}"
     Z = raster(vals, vmin, vmax)
     save_overlay(Z, vmin, vmax, SITE / "img" / f"{tag}.png")
     sch_vals = vals[school_idx]
     sch_dates = s["dates"][school_idx]
     js = {"key": tag, "year": yk, "avg": avg, "grp": grp, "vmin": vmin, "vmax": vmax, "max": mxinfo,
-          "image": f"img/{tag}.png", "bounds": BOUNDS,
+          "image": f"img/{tag}.png", "bounds": BOUNDS, "county_max": county_max,
           "schools": [None if np.isnan(v) else float(v) for v in sch_vals],
           "school_dates": [str(x) for x in sch_dates]}
     (SITE / "data" / "scen" / f"{tag}.json").write_text(json.dumps(js, ensure_ascii=False), encoding="utf-8")
@@ -333,6 +371,21 @@ for (yk, avg, grp), s in sorted(scen.items(), key=lambda kv: (kv[0][2] != "ALL",
         continue
     lab = (ALL_LABEL if yk == "ALL" else f"{roc(yk)}年") + AVGS[avg]
     tab[f"{lab}({UNIT})"] = s["vals"][school_idx]
+    if avg == "PER":
+        continue
+    # 短期最大值：附上發生時間與當時風向風速（1小時取該時刻；24小時取當日向量平均風）
+    t_col, d_col, z_col, w_col = [], [], [], []
+    for i in school_idx:
+        run, date = s["run"][i] or None, s["dates"][i] or None
+        w = wind_info(run, date, avg) or {}
+        t_col.append(fmt_date(date) if date else "")
+        d_col.append(w.get("wd", ""))
+        z_col.append(w.get("dir_zh", "") or w.get("note", ""))
+        w_col.append(w.get("ws", ""))
+    tab[f"{lab}發生時間"] = t_col
+    tab[f"{lab}風向(來向,度)"] = d_col
+    tab[f"{lab}風向"] = z_col
+    tab[f"{lab}風速(m/s)"] = w_col
 tab.to_csv(SITE / "data" / "schools_all_plants.csv", index=False, encoding="utf-8-sig")
 pd.DataFrame(summary_rows).to_csv(SITE / "data" / "max_summary.csv", index=False, encoding="utf-8-sig")
 

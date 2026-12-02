@@ -36,6 +36,9 @@
   .wind-box .t { font-weight:700; font-size:13px; margin-bottom:2px; }
   .wind-box .d { font-size:15px; font-weight:700; color:#c2185b; }
   .wind-box .n { color:#5d6b7a; font-size:11px; }
+  .wind-box .v { font-weight:700; color:#b3261e; }
+  .wind-box + .wind-box { margin-top:8px !important; }
+  .cmax-icon { font-size:24px; line-height:24px; color:#ff6d00; text-shadow:0 0 3px #fff,0 0 3px #fff; }
   .top-school { background:#d50000; color:#fff; border:0; font-weight:700; font-size:12px; padding:2px 6px; border-radius:4px; }
   .top-school:before { border-top-color:#d50000 !important; }
   .star-icon { font-size:28px; line-height:28px; color:#d50000; text-shadow:0 0 3px #fff; }
@@ -99,9 +102,12 @@ async function init(){
   const legend = L.control({position:"bottomleft"});
   legend.onAdd = () => { const d = L.DomUtil.create("div","legend"); d.id = "legend"; return d; };
   legend.addTo(map);
-  const wind = L.control({position:"topright"});
-  wind.onAdd = () => { const d = L.DomUtil.create("div","wind-box"); d.id = "windBox"; L.DomEvent.disableClickPropagation(d); return d; };
-  wind.addTo(map);
+  ["宜蘭縣", "花蓮縣"].forEach((cn, k) => {
+    const c = L.control({position:"topright"});
+    c.onAdd = () => { const d = L.DomUtil.create("div","wind-box"); d.id = "windBox" + k; d.dataset.county = cn;
+                      L.DomEvent.disableClickPropagation(d); return d; };
+    c.addTo(map);
+  });
   ["selYear","selAvg","selGrp"].forEach(id => document.getElementById(id).onchange = load);
   document.getElementById("chkSch").onchange = e => e.target.checked ? schLayer.addTo(map) : map.removeLayer(schLayer);
   document.getElementById("chkLbl").onchange = drawPlants;
@@ -159,15 +165,18 @@ function drawSchools(){
   current._topSchool = top;
 }
 
-function drawWindBox(w){
+function windBoxHtml(cn, cm){
   // 懸浮於地圖右上角；箭頭指向下風（風往哪裡吹），文字為氣象慣例的來向
-  const box = document.getElementById("windBox");
-  if (!box) return;
-  if (current.avg === "PER") { box.innerHTML = `<div class="t">最大濃度時風向</div><div class="n">期間平均<br>無單一發生時刻</div>`; return; }
-  if (!w || w.wd == null) { box.innerHTML = `<div class="t">最大濃度時風向</div><div class="n">${esc((w && w.note) || "無資料")}</div>`; return; }
+  const head = `<div class="t">${esc(cn)}最大濃度風向</div>`;
+  if (!cm) return head + `<div class="n">此情境無${esc(cn)}境內受體</div>`;
+  const val = `<div class="v">${fmt(cm.value)} ${esc(META.unit)}</div>`;
+  const where = `<div class="n">${cm.school ? esc(cm.school) + "｜" : ""}距最近廠 ${cm.dist_km} km</div>`;
+  const w = cm.wind;
+  if (current.avg === "PER") return head + val + where + `<div class="n">期間平均<br>無單一發生時刻</div>`;
+  if (!w || w.wd == null) return head + val + where + `<div class="n">${esc((w && w.note) || "無風向資料")}</div>`;
   const to = (w.wd + 180) % 360;
-  box.innerHTML = `<div class="t">最大濃度時風向</div>
-    <svg width="84" height="84" viewBox="-42 -42 84 84" aria-label="風向箭頭">
+  return head + val + `
+    <svg width="76" height="76" viewBox="-42 -42 84 84" aria-label="風向箭頭">
       <circle r="38" fill="#f6f7f9" stroke="#c9d1da"/>
       <text y="-27" text-anchor="middle" font-size="11" font-weight="700" fill="#1d2733">N</text>
       <text x="29" y="4" text-anchor="middle" font-size="10" fill="#5d6b7a">E</text>
@@ -180,8 +189,19 @@ function drawWindBox(w){
     </svg>
     <div class="d">${esc(w.dir_zh)}風 ${w.wd}°</div>
     <div>風速 ${w.ws} m/s</div>
-    <div class="n">${fmtDate(w.date)}${w.note ? "<br>" + esc(w.note) : ""}</div>
-    <div class="n">箭頭＝風吹往的方向</div>`;
+    <div class="n">${fmtDate(w.date)}${w.note ? "<br>" + esc(w.note) : ""}</div>` + where;
+}
+
+function drawWindBoxes(){
+  const list = current.county_max || [];
+  document.querySelectorAll(".wind-box").forEach((box, k) => {
+    const cn = box.dataset.county, cm = list.find(x => x.county === cn);
+    box.innerHTML = windBoxHtml(cn, cm) + (k === 1 ? `<div class="n" style="margin-top:4px">箭頭＝風吹往的方向</div>` : "");
+    if (cm) L.marker([cm.lat, cm.lon], {icon:L.divIcon({className:"cmax-icon", html:"★", iconSize:[24,24], iconAnchor:[12,12]}), zIndexOffset:900})
+      .bindTooltip(`${cn}最大`, {direction:"right", offset:[10,0]})
+      .bindPopup(`<b>${esc(cn)}境內最大著地濃度</b><br>${fmt(cm.value)} ${esc(META.unit)}${cm.school ? "<br>" + esc(cm.school) : ""}`)
+      .addTo(maxLayer);
+  });
 }
 
 function drawMax(){
@@ -189,7 +209,7 @@ function drawMax(){
   const m = current.max, w = m.wind;
   L.marker([m.lat, m.lon], {icon:L.divIcon({className:"star-icon", html:"★", iconSize:[28,28], iconAnchor:[14,14]}), zIndexOffset:1000})
     .bindPopup(`最大著地濃度 <b>${fmt(m.value)}</b> ${esc(META.unit)}`).addTo(maxLayer);
-  drawWindBox(w);
+  drawWindBoxes();
   const plant = META.plants.find(p => p.id === m.nearest_plant);
   let h = `<div class="big">${fmt(m.value)} <span style="font-size:13px">${esc(META.unit)}</span></div><div class="kv">
     <div>位置</div><div>${m.lat.toFixed(4)}, ${m.lon.toFixed(4)}${m.school ? "（" + esc(m.school) + "）" : ""}</div>
@@ -217,7 +237,7 @@ function drawTable(){
 
 function drawStatic(){
   const maps = META.scenarios.filter(k => k.endsWith("_ALL")).map(k => {
-    const [y,a] = k.split("_"), yl = META.years.find(o=>o.key===y).label;
+    const [y,a] = k.split("_"), yl = (META.years.find(o=>o.key===y) || {label:y}).label;
     return `<a href="maps/${k}.png" target="_blank">${esc(yl)} ${esc(META.avgs[a])}</a>`; });
   document.getElementById("dl").innerHTML =
     `<a href="data/max_summary.csv">各情境最大著地濃度彙整（CSV）</a><br><a href="data/schools_all_plants.csv">全部學校濃度總表（CSV）</a>
