@@ -8,6 +8,7 @@ on:
       - "data/input/**"
       - "data/met/**"
       - "data/dem/**"
+      - "data/ter/**"
       - "config.yaml"
       - "scripts/**"
       - "web/**"
@@ -25,6 +26,9 @@ jobs:
   model:
     runs-on: ubuntu-latest
     timeout-minutes: 350
+    defaults:
+      run:
+        shell: bash        # 明確指定 bash 才會啟用 pipefail，避免 python … | tee 吃掉錯誤
     steps:
       - uses: actions/checkout@v4
         with:
@@ -54,6 +58,13 @@ jobs:
       - name: 編譯 AERMOD／AERMAP
         run: bash scripts/build_epa.sh
 
+      - name: 還原學校定位快取
+        uses: actions/cache/restore@v4
+        with:
+          path: work/geocode_cache.json
+          key: geocode-${{ github.run_id }}
+          restore-keys: geocode-
+
       - name: 前處理（Excel、補缺資料、學校、受體、地形）
         timeout-minutes: 45
         env:
@@ -63,7 +74,15 @@ jobs:
           AODMIS_LEVELS: "1,2,3"
         run: python scripts/prepare.py | tee -a $GITHUB_STEP_SUMMARY
 
+      - name: 保存學校定位快取
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: work/geocode_cache.json
+          key: geocode-${{ github.run_id }}
+
       - name: 快取 AERMAP 結果
+        if: hashFiles('work/aermap/use_ter') == ''
         id: aermap-cache
         uses: actions/cache@v4
         with:
@@ -72,19 +91,18 @@ jobs:
             work/aermap/sources.sou
           key: aermap-${{ hashFiles('work/aermap/aermap.inp') }}
 
-      - name: 執行 AERMAP
-        if: steps.aermap-cache.outputs.cache-hit != 'true'
-        working-directory: work/aermap
-        run: |
-          ../../bin/aermap aermap.inp || ../../bin/aermap
-          test -s receptors.rou && test -s sources.sou
-          tail -n 30 aermap.out || true
+      - name: 執行 AERMAP（依 CPU 核心數平行；採用 .TER 時略過）
+        if: hashFiles('work/aermap/use_ter') == '' && steps.aermap-cache.outputs.cache-hit != 'true'
+        run: bash scripts/run_aermap.sh
 
       - name: 產生 AERMOD 輸入檔
         run: python scripts/write_aermod.py | tee -a $GITHUB_STEP_SUMMARY
 
       - name: 平行執行 AERMOD
         run: |
+          if ! ls -d work/runs/*/ > /dev/null 2>&1; then
+            echo "::error::沒有任何 AERMOD 輸入檔，請看上一步「產生 AERMOD 輸入檔」的錯誤訊息"; exit 1
+          fi
           ls -d work/runs/*/ | xargs -P "$(nproc)" -I{} bash -c 'cd {} && ../../../bin/aermod aermod.inp > run.log 2>&1 || ../../../bin/aermod >> run.log 2>&1; echo "完成 {}"'
           fail=0
           for d in work/runs/*/; do
