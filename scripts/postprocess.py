@@ -276,10 +276,13 @@ for (yk, avg, grp), s in scen.items():
     ax.set_xlim(X0, X1)
     ax.set_ylim(Y0, Y1)
     if cx:
-        try:
-            cx.add_basemap(ax, crs="EPSG:3857", source=cx.providers.CartoDB.Positron, attribution_size=5)
-        except Exception:  # noqa
-            pass
+        # CartoDB 已改為需 API 金鑰（圖面會出現 API KEY REQUIRED 浮水印），改用免金鑰的 Esri 灰階底圖，失敗再用 OSM
+        for src in (cx.providers.Esri.WorldGrayCanvas, cx.providers.OpenStreetMap.Mapnik):
+            try:
+                cx.add_basemap(ax, crs="EPSG:3857", source=src, attribution_size=5)
+                break
+            except Exception as ex:  # noqa
+                print("底圖下載失敗，改試下一個：", str(ex)[:100])
     norm = colors.Normalize(math.log10(vmin), math.log10(vmax))
     Zm = np.ma.masked_where(np.isnan(Z) | (Z < math.log10(vmin)), Z)
     im = ax.imshow(Zm, extent=[X0, X1, Y0, Y1], cmap=CMAP, norm=norm, alpha=0.65, zorder=2)
