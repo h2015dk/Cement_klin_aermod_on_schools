@@ -30,7 +30,7 @@
   .legend { background:rgba(255,255,255,.92); padding:6px 8px; border-radius:4px; font-size:11px; line-height:1.3; box-shadow:0 1px 4px rgba(0,0,0,.25); }
   .legend .bar { width:220px; height:12px; background:linear-gradient(to right,#30123b,#4458cb,#3e9bfe,#18d5cc,#46f783,#a4fc3b,#e1dc37,#fda330,#ef5a11,#c32402,#7a0402); margin:3px 0; }
   .legend .ticks { display:flex; justify-content:space-between; width:220px; }
-  .plant-icon { font-size:32px; line-height:32px; text-shadow:0 0 3px #fff,0 0 3px #fff,0 0 4px #fff; }
+  .plant-icon { font-size:46px; line-height:46px; text-shadow:0 0 3px #fff,0 0 3px #fff,0 0 4px #fff; }
   .wind-box { background:rgba(255,255,255,.94); border-radius:8px; padding:8px 10px; box-shadow:0 1px 6px rgba(0,0,0,.3);
     font-size:12px; line-height:1.35; text-align:center; min-width:120px; color:#1d2733; }
   .wind-box .t { font-weight:700; font-size:13px; margin-bottom:2px; }
@@ -87,6 +87,7 @@ function fmtDate(d){ if(!d) return "—"; return `${2000+ +d.slice(0,2)-1911}年
 async function init(){
   META = await (await fetch("data/meta.json")).json();
   document.getElementById("title").textContent = META.title;
+  META.years.forEach(o => { if (!o.label.includes("月")) o.label = o.label.replace("年", "年1~2月"); });   // 例：113年 → 113年1~2月
   const fill = (id, arr) => { const s = document.getElementById(id); arr.forEach(o => s.add(new Option(o.label, o.key))); };
   fill("selYear", META.years.slice().reverse());
   fill("selAvg", Object.entries(META.avgs).map(([k,v]) => ({key:k, label:v})));
@@ -112,7 +113,7 @@ function drawPlants(){
   plantLayer.clearLayers();
   const lbl = document.getElementById("chkLbl").checked;
   META.plants.forEach(p => p.stacks.forEach((s, i) => {
-    const m = L.marker([s.lat, s.lon], {icon:L.divIcon({className:"plant-icon", html:"🏭", iconSize:[32,32], iconAnchor:[16,16]}), zIndexOffset:500});
+    const m = L.marker([s.lat, s.lon], {icon:L.divIcon({className:"plant-icon", html:"🏭", iconSize:[46,46], iconAnchor:[23,23]}), zIndexOffset:500});
     m.bindPopup(`<b>${esc(p.name)}</b><br>管道 ${esc(s.stack_no)}（氣象站：${esc(p.met)}）<br>
       排放率 ${fmt(s.q_gs)} g-TEQ/s<br>濃度 ${s.conc} ng-TEQ/Nm³${s.o2corr ? "（含氧校正值，已回推實測）" : ""}<br>
       煙囪高 ${s.h} m｜內徑 ${s.d} m<br>排氣溫度 ${(s.t_k-273.15).toFixed(1)} °C｜流速 ${(+s.v).toFixed(2)} m/s（${esc(s.vel_source)}）<br>
