@@ -219,11 +219,23 @@ BOUNDS = [[lat0, lon0], [lat1, lon1]]
 CMAP = matplotlib.colormaps["turbo"]
 
 
+def _round_up(v):
+    return 10 ** math.ceil(math.log10(v)) if v > 0 else 1.0
+
+
+# 圖例上下限：所有情境（年份 × 平均時間 × 排放源）共用一組，方便互相比較
+# 上限＝所有情境最大值進位到 10 的次方；下限＝各情境「最大值進位÷10⁴」中最小者（各情境可上色範圍不會比各自圖例時少）
+# config.yaml 的 legend.vmin／legend.vmax 有填數字時以設定為準
+_scen_max = [float(np.nanmax(v["vals"][grid_mask])) for v in scen.values()]
+_scen_max = [m for m in _scen_max if np.isfinite(m) and m > 0] or [1.0]
+_leg = cfg.get("legend") or {}
+G_VMAX = float(_leg["vmax"]) if _leg.get("vmax") else _round_up(max(_scen_max))
+G_VMIN = float(_leg["vmin"]) if _leg.get("vmin") else min(_round_up(m) / 1e4 for m in _scen_max)
+print(f"圖例（全情境共用）：{G_VMIN:.0e} ～ {G_VMAX:.0e} {UNIT}")
+
+
 def vscale(avg, grp):
-    vmax = max((np.nanmax(v["vals"][grid_mask]) for (yy, a, g), v in scen.items() if a == avg and g == grp),
-               default=1.0)
-    vmax = 10 ** math.ceil(math.log10(vmax)) if vmax > 0 else 1.0
-    return vmax / 1e4, vmax
+    return G_VMIN, G_VMAX
 
 
 def raster(vals, vmin, vmax):
