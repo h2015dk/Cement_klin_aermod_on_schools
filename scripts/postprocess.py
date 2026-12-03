@@ -231,6 +231,8 @@ _scen_max = [m for m in _scen_max if np.isfinite(m) and m > 0] or [1.0]
 _leg = cfg.get("legend") or {}
 G_VMAX = float(_leg["vmax"]) if _leg.get("vmax") else _round_up(max(_scen_max))
 G_VMIN = float(_leg["vmin"]) if _leg.get("vmin") else min(_round_up(m) / 1e4 for m in _scen_max)
+# 網頁圖層以「數值編碼 PNG」輸出：log10(濃度) 線性對應到 16 位元（R 高位、G 低位），由網頁依使用者選的上下限即時上色
+ENC_LO, ENC_HI = -12.0, 3.0
 print(f"圖例（全情境共用）：{G_VMIN:.0e} ～ {G_VMAX:.0e} {UNIT}")
 
 
@@ -240,10 +242,21 @@ def vscale(avg, grp):
 
 def raster(vals, vmin, vmax):
     v = vals[grid_mask]
-    lv = np.log10(np.clip(np.nan_to_num(v, nan=vmin / 10), vmin / 10, None))
+    lv = np.log10(np.clip(np.nan_to_num(v, nan=10 ** ENC_LO), 10 ** ENC_LO, None))   # 0 濃度視為 1e-12
     Z = LinearNDInterpolator(TRI, lv)(PX, PY)
     Z[OUTSIDE] = np.nan
     return Z
+
+
+def save_encoded(Z, path):
+    """透明＝計算範圍外；其餘像素 RGB 存 log10 濃度（16 位元），alpha 固定 255 以免瀏覽器預乘失真"""
+    q = np.clip((np.nan_to_num(Z, nan=ENC_LO) - ENC_LO) / (ENC_HI - ENC_LO), 0, 1)
+    q = np.rint(q * 65535).astype(np.uint32)
+    img = np.zeros(Z.shape + (4,), dtype=np.uint8)
+    img[..., 0] = q >> 8
+    img[..., 1] = q & 255
+    img[..., 3] = np.where(np.isnan(Z), 0, 255)
+    plt.imsave(path, img)
 
 
 def save_overlay(Z, vmin, vmax, path):
@@ -299,7 +312,7 @@ for (yk, avg, grp), s in scen.items():
                              "風向": wj.get("dir_zh", ""), "風速(m/s)": wj.get("ws", "")})
     tag = f"{yk}_{avg}_{grp}"
     Z = raster(vals, vmin, vmax)
-    save_overlay(Z, vmin, vmax, SITE / "img" / f"{tag}.png")
+    save_encoded(Z, SITE / "img" / f"{tag}.png")
     sch_vals = vals[school_idx]
     sch_dates = s["dates"][school_idx]
     js = {"key": tag, "year": yk, "avg": avg, "grp": grp, "vmin": vmin, "vmax": vmax, "max": mxinfo,
@@ -414,6 +427,7 @@ for f in ("prepare_log.txt", "write_log.txt"):
         logs += (WORK / f).read_text(encoding="utf-8").splitlines()
 meta = {
     "title": cfg["project_title"], "unit": UNIT, "avgs": AVGS,
+    "legend": {"vmin": G_VMIN, "vmax": G_VMAX}, "enc": {"lo": ENC_LO, "hi": ENC_HI},
     "years": ([{"key": str(y), "label": f"{roc(y)}年"} for y in years] + [{"key": "ALL", "label": ALL_LABEL}])
              if len(years) > 1 else [{"key": str(years[0]), "label": f"{roc(years[0])}年"}],
     "groups": [{"key": "ALL", "label": "全部廠"}] + [{"key": p, "label": plants_cfg[p]["name"]} for p in plant_ids],

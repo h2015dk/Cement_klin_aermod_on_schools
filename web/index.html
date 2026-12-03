@@ -29,6 +29,9 @@
   .note { color:var(--muted); font-size:12px; }
   .legend { background:rgba(255,255,255,.92); padding:6px 8px; border-radius:4px; font-size:11px; line-height:1.3; box-shadow:0 1px 4px rgba(0,0,0,.25); }
   .legend .bar { width:260px; height:12px; background:linear-gradient(to right,#30123b,#4458cb,#3e9bfe,#18d5cc,#46f783,#a4fc3b,#e1dc37,#fda330,#ef5a11,#c32402,#7a0402); margin:3px 0; }
+  .legend .ctl { display:flex; gap:6px; align-items:center; margin-top:5px; flex-wrap:wrap; }
+  .legend .ctl select { font-size:11px; padding:1px 2px; }
+  .legend .ctl button { font-size:11px; padding:1px 6px; cursor:pointer; }
   .legend .ticks { display:flex; justify-content:space-between; width:260px; }
   .plant-icon { font-size:46px; line-height:46px; text-shadow:0 0 3px #fff,0 0 3px #fff,0 0 4px #fff; }
   .wind-box { background:rgba(255,255,255,.94); border-radius:8px; padding:8px 10px; box-shadow:0 1px 6px rgba(0,0,0,.3);
@@ -74,6 +77,51 @@
 <script>
 const STOPS = ["#30123b","#4458cb","#3e9bfe","#18d5cc","#46f783","#a4fc3b","#e1dc37","#fda330","#ef5a11","#c32402","#7a0402"];
 let META, map, overlay, schLayer, plantLayer, maxLayer, current, sortKey = "v", sortDir = -1;
+const LEG = {lo:-6, hi:0, def:[-6, 0]};      // 圖例上下限（10 的次方），可在圖例上調整
+const RASTER = {};                            // 各情境解碼後的 log10 濃度陣列（快取）
+let LUT = null;
+function buildLUT(){
+  LUT = new Uint8Array(256 * 3);
+  for (let k = 0; k < 256; k++) { const t = k / 255 * (STOPS.length - 1), i = Math.min(Math.floor(t), STOPS.length - 2), f = t - i;
+    const a = hex2rgb(STOPS[i]), b = hex2rgb(STOPS[i + 1]);
+    for (let c = 0; c < 3; c++) LUT[k * 3 + c] = Math.round(a[c] + (b[c] - a[c]) * f); }
+}
+function decodeImage(url){
+  return new Promise((ok, bad) => {
+    const img = new Image();
+    img.onload = () => {
+      const cv = document.createElement("canvas"); cv.width = img.width; cv.height = img.height;
+      const cx = cv.getContext("2d"); cx.drawImage(img, 0, 0);
+      const px = cx.getImageData(0, 0, img.width, img.height).data, n = img.width * img.height;
+      const lv = new Float32Array(n), lo = META.enc.lo, span = META.enc.hi - META.enc.lo;
+      for (let i = 0; i < n; i++) lv[i] = px[i * 4 + 3] < 128 ? NaN : lo + (px[i * 4] * 256 + px[i * 4 + 1]) / 65535 * span;
+      ok({w: img.width, h: img.height, lv});
+    };
+    img.onerror = bad; img.src = url;
+  });
+}
+function colorize(r){
+  if (!LUT) buildLUT();
+  const cv = document.createElement("canvas"); cv.width = r.w; cv.height = r.h;
+  const cx = cv.getContext("2d"), out = cx.createImageData(r.w, r.h), d = out.data, span = LEG.hi - LEG.lo;
+  for (let i = 0; i < r.lv.length; i++) {
+    const v = r.lv[i];
+    if (!(v >= LEG.lo)) continue;                       // 計算範圍外或低於下限：透明
+    const k = Math.max(0, Math.min(255, Math.round((v - LEG.lo) / span * 255)));
+    d[i * 4] = LUT[k * 3]; d[i * 4 + 1] = LUT[k * 3 + 1]; d[i * 4 + 2] = LUT[k * 3 + 2]; d[i * 4 + 3] = 158;
+  }
+  cx.putImageData(out, 0, 0);
+  return cv.toDataURL();
+}
+async function drawOverlay(){
+  const key = current.key;
+  if (!RASTER[key]) RASTER[key] = await decodeImage(current.image);
+  if (current.key !== key) return;                      // 已切換到別的情境
+  const url = colorize(RASTER[key]);
+  if (overlay) overlay.setUrl(url); else overlay = L.imageOverlay(url, current.bounds, {opacity:1, interactive:false}).addTo(map);
+}
+function vmin(){ return Math.pow(10, LEG.lo); }
+function vmax(){ return Math.pow(10, LEG.hi); }
 const fmt = v => (v == null || isNaN(v)) ? "—" : Number(v).toExponential(2);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 function hex2rgb(h){ return [1,3,5].map(i=>parseInt(h.slice(i,i+2),16)); }
@@ -100,7 +148,10 @@ async function init(){
   plantLayer = L.layerGroup().addTo(map); schLayer = L.layerGroup().addTo(map); maxLayer = L.layerGroup().addTo(map);
   drawPlants();
   const legend = L.control({position:"bottomleft"});
-  legend.onAdd = () => { const d = L.DomUtil.create("div","legend"); d.id = "legend"; return d; };
+  legend.onAdd = () => { const d = L.DomUtil.create("div","legend"); d.id = "legend";
+                          L.DomEvent.disableClickPropagation(d); L.DomEvent.disableScrollPropagation(d); return d; };
+  if (META.legend) { LEG.lo = Math.round(Math.log10(META.legend.vmin)); LEG.hi = Math.round(Math.log10(META.legend.vmax)); }
+  LEG.def = [LEG.lo, LEG.hi];
   legend.addTo(map);
   ["宜蘭縣", "花蓮縣"].forEach((cn, k) => {
     const c = L.control({position:"topright"});
@@ -133,16 +184,23 @@ async function load(){
   const key = ["selYear","selAvg","selGrp"].map(id=>document.getElementById(id).value).join("_");
   if (!META.scenarios.includes(key)) { document.getElementById("maxBox").innerHTML = "<div class='warn'>此組合無模擬結果（可能缺該年氣象檔）。</div>"; return; }
   current = await (await fetch(`data/scen/${key}.json`)).json();
-  if (overlay) map.removeLayer(overlay);
-  overlay = L.imageOverlay(current.image, current.bounds, {opacity:1, interactive:false}).addTo(map);
   drawLegend(); drawSchools(); drawMax(); drawTable();
+  await drawOverlay();
 }
 
 function drawLegend(){
-  const lo = Math.round(Math.log10(current.vmin)), hi = Math.round(Math.log10(current.vmax)), ticks = [];
+  const lo = LEG.lo, hi = LEG.hi, ticks = [];
   const step = (hi - lo) > 6 ? 2 : 1;          // 級距多時隔一格標示，避免擠在一起
   for (let t = hi; t >= lo; t -= step) ticks.unshift(`<span>1e${t}</span>`);
-  document.getElementById("legend").innerHTML = `<b>濃度</b>（${esc(META.unit)}；所有情境共用圖例）<div class="bar"></div><div class="ticks">${ticks.join("")}</div>`;
+  const opts = (sel, from, to) => { let h = ""; for (let t = from; t <= to; t++) h += `<option value="${t}"${t === sel ? " selected" : ""}>1e${t}</option>`; return h; };
+  const box = document.getElementById("legend");
+  box.innerHTML = `<b>濃度</b>（${esc(META.unit)}；所有情境共用圖例）<div class="bar"></div><div class="ticks">${ticks.join("")}</div>
+    <div class="ctl">下限 <select id="legLo">${opts(lo, -12, hi - 1)}</select> 上限 <select id="legHi">${opts(hi, lo + 1, 3)}</select>
+    <button id="legReset" title="回到預設 1e${LEG.def[0]}～1e${LEG.def[1]}">預設</button></div>`;
+  const apply = () => { drawLegend(); drawSchools(); drawOverlay(); };
+  box.querySelector("#legLo").onchange = e => { LEG.lo = +e.target.value; apply(); };
+  box.querySelector("#legHi").onchange = e => { LEG.hi = +e.target.value; apply(); };
+  box.querySelector("#legReset").onclick = () => { [LEG.lo, LEG.hi] = LEG.def; apply(); };
 }
 
 function drawSchools(){
@@ -154,7 +212,7 @@ function drawSchools(){
     const v = current.schools[i], isTop = i === top;
     const m = L.circleMarker([s.lat, s.lon], isTop
       ? {radius:11, weight:3, color:"#fff", fillColor:"#d50000", fillOpacity:1}
-      : {radius:7, weight:1.5, color:"#1d2733", fillColor:color(v, current.vmin, current.vmax), fillOpacity:.95});
+      : {radius:7, weight:1.5, color:"#1d2733", fillColor:color(v, vmin(), vmax()), fillOpacity:.95});
     m.bindPopup(`${isTop ? "<span style='color:#d50000;font-weight:700'>▲ 學校濃度最高</span><br>" : ""}<b>${esc(s.name)}</b>（${esc(s.level)}，${esc(s.county)}）<br>${esc(META.avgs[current.avg])}：<b>${fmt(v)}</b> ${esc(META.unit)}<br>
       ${current.avg !== "PER" ? "發生時間：" + fmtDate(current.school_dates[i]) + "<br>" : ""}距最近排放源 ${s.dist_km.toFixed(1)} km<br>
       <span class="note">定位：${esc(s.geo || "—")}${s.addr ? "｜" + esc(s.addr) : ""}</span>
