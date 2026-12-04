@@ -65,7 +65,9 @@ jobs:
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq wine64 > /dev/null
           export WINEDEBUG=-all
           wine wineboot --init > /dev/null 2>&1 || true
-          wineserver -w
+          # Ubuntu 的 wineserver 不在 PATH（位於 /usr/lib/wine/），等 Wine 初始化完成
+          WS=$(command -v wineserver || ls /usr/lib/wine/wineserver /usr/lib/wine/wineserver64 2>/dev/null | head -1 || true)
+          if [ -n "$WS" ]; then "$WS" -w || true; else sleep 10; fi
           echo "AERMOD 執行檔：data/epa/aermod.exe（本機 Windows 版，以 $(wine --version) 執行）" | tee -a $GITHUB_STEP_SUMMARY
 
       - name: 還原學校定位快取
