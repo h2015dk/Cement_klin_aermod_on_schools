@@ -10,7 +10,8 @@ months: [1, 2]
 
 # 座標：輸入用 TWD97 TM2(121) = EPSG:3826；AERMOD/AERMAP 內部用 WGS84 UTM 51N
 input_epsg: 3826
-model_epsg: 32651
+model_epsg: 3826      # AERMOD 計算座標：3826＝TWD97 TM2（同本機批次程式）；32651＝UTM 51N（原設定）。
+                      # AERMOD 以座標 +Y 為北方，兩者網格北相差約 0.83°，近距離最大值會差數 %
 utm_zone: 51
 
 # 排放率單位換算：SRCPARAM 用 g/s，EMISUNIT 1e12 → 輸出 pg/m³（即 pg-TEQ/m³）
