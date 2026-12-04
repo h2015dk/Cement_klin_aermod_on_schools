@@ -53,10 +53,20 @@ jobs:
         uses: actions/cache@v4
         with:
           path: bin
-          key: epa-exe-${{ hashFiles('scripts/build_epa.sh') }}
+          key: epa-exe-${{ hashFiles('scripts/build_epa.sh', 'data/epa/aermod.exe') }}
 
       - name: 編譯 AERMOD／AERMAP
         run: bash scripts/build_epa.sh
+
+      - name: 安裝 Wine（使用本機 Windows 版 AERMOD：data/epa/aermod.exe）
+        if: hashFiles('data/epa/aermod.exe') != ''
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq wine64 > /dev/null
+          export WINEDEBUG=-all
+          wine wineboot --init > /dev/null 2>&1 || true
+          wineserver -w
+          echo "AERMOD 執行檔：data/epa/aermod.exe（本機 Windows 版，以 $(wine --version) 執行）" | tee -a $GITHUB_STEP_SUMMARY
 
       - name: 還原學校定位快取
         uses: actions/cache/restore@v4
@@ -107,9 +117,11 @@ jobs:
           fail=0
           for d in work/runs/*/; do
             if ! grep -q "AERMOD Finishes Successfully" "$d/aermod.out" 2>/dev/null; then
-              echo "::error::$d 執行失敗"; tail -n 40 "$d/aermod.out" "$d/errors.out" 2>/dev/null; fail=1
+              echo "::error::$d 執行失敗"; tail -n 40 "$d/aermod.out" "$d/errors.out" "$d/wine_console.log" 2>/dev/null; fail=1
             fi
           done
+          v=$(grep -h -m1 -o "AERMOD - VERSION *[0-9]*" work/runs/*/aermod.out 2>/dev/null | head -1)
+          echo "本次使用：${v:-（無法判讀版本）}" | tee -a $GITHUB_STEP_SUMMARY
           exit $fail
 
       - name: 後處理與網頁
