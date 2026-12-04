@@ -170,11 +170,35 @@ out center tags;"""
 
 
 # ---------- 3. 受體 ----------
+def tm2_box_points(stacks, pts):
+    """同本機批次程式（aermod_batch.py）：每根煙囪 TM2 座標 ±half_m（取整到 spacing）之正方形網格，
+    各煙囪聯集去重；網格點落在 TM2 整百公尺（與 .TER 格點一致），再轉 UTM 給 AERMOD"""
+    box = cfg["receptors"].get("tm2_box") or {}
+    half, dx = float(box.get("half_m", 5000)), float(box.get("spacing", 100))
+    r = lambda v: math.floor(v / dx + 0.5) * dx          # 同 aermod_batch.round100（四捨五入到 spacing）
+    tm2 = set()
+    for e, n in zip(stacks["tm2e"].values, stacks["tm2n"].values):
+        xs = np.arange(r(e - half), r(e + half) + dx / 2, dx)
+        ys = np.arange(r(n - half), r(n + half) + dx / 2, dx)
+        for xe in xs:
+            for yn in ys:
+                tm2.add((round(float(xe), 1), round(float(yn), 1)))
+    tm2 = sorted(tm2)
+    ux, uy = co.tm2_to_utm.transform([t[0] for t in tm2], [t[1] for t in tm2])
+    for (e, n), x, y in zip(tm2, ux, uy):
+        pts.setdefault((round(x, 1), round(y, 1)), {"type": "grid", "spacing": dx, "tm2e": e, "tm2n": n})
+    log.append(f"受體網格：TM2 正方形 ±{half:.0f} m、間距 {dx:.0f} m（同本機批次程式），{len(tm2)} 點")
+
+
 def build_receptors(stacks, schools):
     pts = {}
+    mode = cfg["receptors"].get("mode", "rings")
+    if mode == "tm2_box":
+        tm2_box_points(stacks, pts)
     centers = stacks.groupby("plant_id")[["x", "y"]].mean().values
+    rings = cfg["receptors"]["rings"] if mode != "tm2_box" else (cfg["receptors"].get("extra_rings") or [])
     for cx, cy in centers:
-        for rad_km, dx in cfg["receptors"]["rings"]:
+        for rad_km, dx in rings:
             R = rad_km * 1000.0
             xs = np.arange(math.floor((cx - R) / dx) * dx, cx + R + dx, dx)
             ys = np.arange(math.floor((cy - R) / dx) * dx, cy + R + dx, dx)
@@ -182,10 +206,11 @@ def build_receptors(stacks, schools):
             m = (gx - cx) ** 2 + (gy - cy) ** 2 <= R * R
             for x, y in zip(gx[m], gy[m]):
                 pts.setdefault((round(x, 1), round(y, 1)), {"type": "grid", "spacing": dx})
-    # 避免受體落在煙囪 50 m 內
+    # 避免受體落在煙囪 exclude_m 內（tm2_box 模式預設 0＝不排除，同本機批次程式）
     sx, sy = stacks["x"].values, stacks["y"].values
+    ex = float(cfg["receptors"].get("exclude_m", 0 if mode == "tm2_box" else 50))
     for k in list(pts):
-        if np.min((sx - k[0]) ** 2 + (sy - k[1]) ** 2) < 50 ** 2:
+        if ex > 0 and np.min((sx - k[0]) ** 2 + (sy - k[1]) ** 2) < ex ** 2:
             pts.pop(k)
     for i, s in enumerate(schools):
         x, y = co.ll_to_utm.transform(s["lon"], s["lat"])
@@ -292,6 +317,9 @@ def terrain_from_ter(stacks, rec):
     missing_rec, missing_src = set(), []
     lines = ["RE ELEVUNIT METERS"]
     e_all, n_all = to_tm2.transform(rec.x.values, rec.y.values)
+    if "tm2e" in rec:   # tm2_box 網格點直接用原始 TM2（落在 .TER 格點上，與本機批次相同）
+        m = rec["tm2e"].notna().values
+        e_all, n_all = np.where(m, rec["tm2e"].values, e_all), np.where(m, rec["tm2n"].values, n_all)
     for (x, y, t), e, n in zip(zip(rec.x, rec.y, rec.type), e_all, n_all):
         zt, ht, code, ok = ts.sample(e, n)
         if not ok:
@@ -300,7 +328,7 @@ def terrain_from_ter(stacks, rec):
     (d / "receptors.rou").write_text("\n".join(lines) + "\n", encoding="ascii")
     src = ["SO ELEVUNIT METERS"]
     for _, s in stacks.iterrows():
-        e, n = to_tm2.transform(s.x, s.y)
+        e, n = float(s.tm2e), float(s.tm2n)   # 直接用 Excel 的 TM2（避免 UTM 來回轉換誤差）
         zt, ht, code, ok = ts.sample(e, n)
         if not ok:
             missing_src.append(f"{s.plant_id}/{s.stack_no}（網格 {code}）")

@@ -37,6 +37,35 @@ def header_ids(sfc):
     return (sf.group(1) if sf else None), (ua.group(1) if ua else None)
 
 
+def header_profbase(sfc):
+    """SFC 第一行 **PROFBASE 數值（同本機批次 aermod_batch.sfc_header）；沒有則 None"""
+    h = open(sfc, errors="ignore").readline().split()
+    if "**PROFBASE" in h:
+        try:
+            return float(h[h.index("**PROFBASE") + 1])
+        except (IndexError, ValueError):
+            return None
+    return None
+
+
+def profbase_other_years(sfc, sf_id):
+    """同圖幅其他年份 SFC 第一行、同地面站 SF_ID 的 PROFBASE，取最常見值（同 aermod_batch.profbase_fallback）"""
+    tile = sfc.stem.rsplit("-", 1)[0].split("-")[-1]
+    vals = []
+    for f in sorted(sfc.parent.glob(f"*-{tile}-*.SFC")):
+        if f == sfc:
+            continue
+        sf2, _ = header_ids(f)
+        pb2 = header_profbase(f)
+        if pb2 is not None and sf2 == sf_id:
+            vals.append((pb2, f.name))
+    if not vals:
+        return None, None
+    pbs = sorted({v[0] for v in vals})
+    pb = max(pbs, key=lambda v: sum(1 for w in vals if w[0] == v))
+    return pb, next(w[1] for w in vals if w[0] == pb)
+
+
 def find_met(pattern, year):
     hits = sorted(glob.glob(str(ROOT / pattern.format(year=year))))
     hits = [h for h in hits if "_1." not in h] or hits   # 重複下載的 *_1 檔略過
@@ -62,11 +91,18 @@ for year in cfg["years"]:
         sf_id, ua_id = header_ids(sfc)
         if not sf_id or not ua_id:
             sys.exit(f"{sfc.name} 檔頭讀不到 SF_ID／UA_ID")
-        if sf_id in pb_table:
+        # PROFBASE 以本機批次程式為準：①SFC 第一行 → ②同圖幅其他年份 → ③config 表 → ④default
+        profbase = header_profbase(sfc)
+        if profbase is None:
+            profbase, src = profbase_other_years(sfc, sf_id)
+            if profbase is not None:
+                log.append(f"注意：{sfc.name} 第一行沒有 PROFBASE，改用 {src} 的 {profbase} m")
+        if profbase is None and sf_id in pb_table:
             profbase = pb_table[sf_id]
-        else:
+            log.append(f"注意：{sfc.name} 與同圖幅其他年份都沒有 PROFBASE，改用 config.yaml 的 {profbase} m")
+        if profbase is None:
             profbase = pb_table.get("default", 0.0)
-            log.append(f"警告：測站 {sf_id} 不在 config.yaml station_profbase，PROFBASE 暫用 {profbase} m")
+            log.append(f"警告：{sfc.name} 找不到 PROFBASE，暫用 default {profbase} m")
         d = RUNS / f"{met}_{year}"
         d.mkdir(exist_ok=True)
         shutil.copy(sfc, d / "met.sfc")

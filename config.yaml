@@ -22,7 +22,12 @@ emission_basis: max
 
 # 受體網格（以各排放源為中心，取聯集後去重）
 receptors:
-  rings:               # [半徑 km, 網格間距 m]
+  # mode：rings＝原本巢狀圓形網格；tm2_box＝同本機批次程式（每根煙囪 TM2 ±5 km、100 m 正方形網格）
+  mode: tm2_box
+  tm2_box: {half_m: 5000, spacing: 100}
+  extra_rings: []      # tm2_box 模式下要另加外圍網格可填，例 [[25, 1000]]；空＝只有 ±5 km 網格（學校受體不受影響）
+  exclude_m: 0         # 排除煙囪周圍幾公尺內的受體；本機批次為 0（不排除）
+  rings:               # mode: rings 時使用 [半徑 km, 網格間距 m]
     - [3, 200]
     - [10, 500]
     - [25, 1000]
@@ -54,7 +59,8 @@ met_stations:
   G_SD_NSH: {name: "信大南聖湖 3302720", sfc: "data/met/*-3302720-{year}.SFC", pfl: "data/met/*-3302720-{year}.PFL"}
   G_SF_DA:  {name: "幸福東澳 3302710",   sfc: "data/met/*-3302710-{year}.SFC", pfl: "data/met/*-3302710-{year}.PFL"}
 
-# PROFBASE（氣象站地面海拔, m）：程式讀 SFC 檔頭 SF_ID 後查此表【數值需查證】；查不到則用 default 並警告
+# PROFBASE（氣象站地面海拔, m）：同本機批次程式，優先讀 SFC 第一行 **PROFBASE；沒有則用同圖幅其他年份；
+# 都沒有才查此表（依 SF_ID）【數值需查證】，再沒有用 default 並警告
 station_profbase:
   default: 0.0
   "466940": 26.7   # 基隆【需查證】
