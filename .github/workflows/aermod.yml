@@ -12,6 +12,8 @@ on:
       - "config.yaml"
       - "scripts/**"
       - "web/**"
+      - "data/epa/**"
+      - ".github/workflows/aermod.yml"
 
 permissions:
   contents: read
